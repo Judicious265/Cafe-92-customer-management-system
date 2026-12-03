@@ -1,26 +1,77 @@
 @import "tailwindcss";
 
+/*
+  Brand tokens. These are DEFAULTS only: the layout overrides them at runtime
+  from restaurant_settings.theme, so branding stays admin-configurable.
+  Defaults are derived from the Cafe 92 logo (maroon wordmark, multi-colour stripes).
+*/
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --brand-primary: #8e1b2c;
+  --brand-primary-foreground: #ffffff;
+  --brand-accent: #e8782a;
+  --brand-accent-2: #2f5fa8;
+  --brand-accent-3: #f2b632;
+
+  --background: #fbf8f4;
+  --foreground: #1f1a17;
+  --surface: #ffffff;
+  --muted: #f1ebe4;
+  --muted-foreground: #6b5f57;
+  --border: #e3dad1;
+  --ring: var(--brand-accent);
+
+  --success: #2e7d4f;
+  --warning: #b7791f;
+  --danger: #b3261e;
+
+  --radius: 0.75rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #14100e;
+    --foreground: #f4ede6;
+    --surface: #1d1815;
+    --muted: #2a2320;
+    --muted-foreground: #b3a69c;
+    --border: #3a312c;
+  }
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+  --color-surface: var(--surface);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-ring: var(--ring);
+  --color-primary: var(--brand-primary);
+  --color-primary-foreground: var(--brand-primary-foreground);
+  --color-accent: var(--brand-accent);
+  --color-accent-2: var(--brand-accent-2);
+  --color-accent-3: var(--brand-accent-3);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --radius-lg: var(--radius);
+  --font-sans: var(--font-inter);
+  --font-display: var(--font-playfair);
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-inter), system-ui, sans-serif;
+}
+
+h1, h2, h3 {
+  font-family: var(--font-playfair), Georgia, serif;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }
