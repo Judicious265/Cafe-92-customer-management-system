@@ -22,6 +22,7 @@ export type Customisation = {
   group_name: string;
   option_name: string;
   price_delta: number;
+  allow_multiple: boolean;
 };
 
 export type MenuItem = {

@@ -1,3 +1,4 @@
+import { AddToCart } from "@/components/cart/add-to-cart";
 import { MediaImage } from "@/components/ui/media-image";
 import { cn, formatMWK } from "@/lib/utils";
 import type { MenuItem } from "@/lib/data/types";
@@ -53,7 +54,11 @@ export function MenuItemCard({ item, alcoholic }: { item: MenuItem; alcoholic?: 
             ))}
           </dl>
         )}
-        {!item.is_available && (
+        {item.is_available ? (
+          <div className="mt-auto flex flex-col pt-3">
+            <AddToCart item={item} />
+          </div>
+        ) : (
           <p className="mt-auto pt-2 text-sm font-medium text-danger">Currently unavailable</p>
         )}
       </div>

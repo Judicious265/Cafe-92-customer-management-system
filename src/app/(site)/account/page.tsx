@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import {
   ChangePhoneForm,
@@ -76,7 +77,7 @@ async function AccountContent({ searchParams }: { searchParams: Promise<{ welcom
                 <Card>
                   <CardContent className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <p className="font-mono text-sm text-muted-foreground">{o.order_number}</p>
+                      <p className="font-mono text-sm"><Link href={`/order/${o.order_number}`} className="underline">{o.order_number}</Link></p>
                       <p className="font-medium">
                         {o.type === "delivery" ? "Delivery" : "Dine-in"} · {dateFormat.format(new Date(o.created_at))}
                       </p>

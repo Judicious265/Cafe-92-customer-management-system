@@ -18,7 +18,7 @@ async function step(name, fn) {
   try { await fn(); } catch (e) { fail++; console.log(`  FAIL  ${name} (threw)\n        ${String(e.message).split("\n")[0]}`); }
 }
 
-const browser = await chromium.launch();
+const browser = await chromium.launch({ executablePath: process.env.E2E_CHROMIUM || undefined }); // E2E_CHROMIUM: optional path to an existing Chromium
 const contexts = [];
 async function newCtx(ip, cookies) {
   const ctx = await browser.newContext({ extraHTTPHeaders: { "x-forwarded-for": ip } });
@@ -364,6 +364,154 @@ await step("login is throttled per nickname", async () => {
   let msg = "";
   for (let i = 0; i < 12; i++) { await login(page, "Throttle_me", "111000"); msg = await page.getByRole("alert").first().innerText(); }
   ok("repeated guesses against one nickname are throttled", msg.includes("Too many attempts"), msg);
+});
+
+
+console.log("\nCart, checkout and orders");
+const CART_KEY = "c92_cart_v1";
+const cartRaw = (page) => page.evaluate((k) => localStorage.getItem(k), CART_KEY);
+const money = (n) => `MWK ${new Intl.NumberFormat("en-MW").format(n)}`;
+let O; // ordering customer
+let firstOrderNumber;
+
+await step("menu shows add-to-cart; unavailable items cannot be added", async () => {
+  await clearLimits();
+  O = await newCtx("10.20.0.1");
+  await O.page.goto(`${BASE}/menu`);
+  await O.page.getByRole("button", { name: "Add Plain Chips to cart" }).waitFor({ timeout: 10000 });
+  ok("no add button for the sold-out item", (await O.page.getByRole("button", { name: /Sold Out Stew/ }).count()) === 0);
+  ok("sold-out item is labelled unavailable", await visible(O.page, "Currently unavailable"));
+});
+
+await step("quick add, options dialog, and the cart badge", async () => {
+  const add = O.page.getByRole("button", { name: "Add Plain Chips to cart" });
+  await add.click(); await add.click();
+  ok("badge counts two chips", await O.page.getByRole("link", { name: "Cart, 2 items" }).isVisible());
+  await O.page.getByRole("button", { name: "Choose options and add Chicken and Rice to cart" }).click();
+  const dlg = O.page.getByRole("dialog");
+  await dlg.getByLabel("Large").check();
+  await dlg.getByLabel("Medium").check(); // single-choice group: replaces Large
+  ok("choosing a second size replaces the first", !(await dlg.getByLabel("Large").isChecked()) && (await dlg.getByLabel("Medium").isChecked()));
+  await dlg.getByLabel("Large").check();
+  await dlg.getByLabel("Egg").check();
+  await dlg.getByRole("button", { name: "Increase quantity" }).click();
+  ok("dialog shows the live line total", await dlg.getByRole("button", { name: `Add · ${money(12600)}` }).isVisible());
+  await dlg.getByRole("button", { name: /^Add ·/ }).click();
+  ok("badge counts four items", await O.page.getByRole("link", { name: "Cart, 4 items" }).isVisible());
+});
+
+await step("cart page prices from the live menu and survives a reload", async () => {
+  await O.page.getByRole("link", { name: /^Cart,/ }).click();
+  await O.page.waitForURL(/\/cart/);
+  ok("subtotal is 4,000 + 12,600", await visible(O.page, money(16600)));
+  await O.page.getByRole("button", { name: "Decrease Plain Chips" }).click();
+  ok("subtotal updates after removing one chips", await visible(O.page, money(14600)));
+  await O.page.reload();
+  ok("cart persisted across reload", await visible(O.page, money(14600)));
+  ok("stores choices only, never prices", !/price|total|14600/i.test((await cartRaw(O.page)) ?? ""));
+});
+
+await step("checkout requires an account; the cart is kept through sign-up", async () => {
+  await O.page.getByRole("link", { name: "Checkout" }).click();
+  ok("anonymous checkout goes to sign-in", await toLogin(O.page), O.page.url());
+  await register(O.page, { nickname: "Orderer1", phone: "0999 777 111", secret: "573921" });
+  await O.page.waitForURL(/\/account/, { timeout: 8000 }).catch(() => {});
+  await O.page.goto(`${BASE}/checkout`);
+  ok("checkout shows the saved cart", await visible(O.page, "Order summary") && await visible(O.page, "1 × Plain Chips"));
+  ok("phone is prefilled from the account", (await O.page.getByLabel("Phone number for the rider").inputValue()).includes("999777111"));
+});
+
+await step("delivery validation, then a successful order", async () => {
+  await submit(O.page, "Place order");
+  ok("missing delivery details are explained", await visible(O.page, "Choose your delivery area") && await visible(O.page, "so the rider can find you"));
+  ok("typed values are kept after an error", (await O.page.getByLabel("Phone number for the rider").inputValue()).includes("999777111"));
+  await O.page.getByLabel("Delivery area (Lilongwe)").selectOption({ label: "Area 47 · delivery MWK 2,000" });
+  ok("delivery fee shown in the summary", await visible(O.page, money(16600)));
+  await O.page.getByLabel("Street, area or building").fill("Area 47 Sector 3, house 12");
+  await O.page.getByLabel("Airtel Money").check();
+  await submit(O.page, "Place order");
+  await O.page.waitForURL(/\/order\/C92-/, { timeout: 10000 }).catch(() => {});
+  ok("lands on the confirmation page", /\/order\/C92-\d{8}-\d{4}$/.test(O.page.url()), O.page.url());
+  firstOrderNumber = O.page.url().split("/").pop();
+  ok("confirmation shows items and total", await visible(O.page, "Thank you!") && await visible(O.page, "1 × Plain Chips") && await visible(O.page, money(16600)));
+  ok("electronic payment is not shown as paid", await visible(O.page, "not yet paid"));
+  ok("cart was cleared", (await cartRaw(O.page)) === null);
+  const o = (await state()).orders.find((x) => x.order_number === firstOrderNumber);
+  ok("server stored server-side prices and the customer from the session", o && o.total === 16600 && o.payment_method === "airtel_money" && o.status === "pending" && o.customer_id === (await state()).customers.find((c) => c.nickname === "Orderer1").id);
+});
+
+await step("order appears in the account history", async () => {
+  await O.page.goto(`${BASE}/account`);
+  ok("order number listed and linked", await O.page.getByRole("link", { name: firstOrderNumber }).waitFor({ timeout: 8000 }).then(() => true, () => false));
+});
+
+await step("alcohol needs age confirmation; a retry never duplicates the order", async () => {
+  await O.page.goto(`${BASE}/menu`);
+  await O.page.getByRole("button", { name: "Add Carlsberg to cart" }).click();
+  await O.page.goto(`${BASE}/checkout`);
+  await O.page.getByLabel("Delivery area (Lilongwe)").selectOption({ index: 1 });
+  await O.page.getByLabel("Street, area or building").fill("Area 47 Sector 3, house 12");
+  ok("age box and notice are shown", await visible(O.page, "I confirm that I am 18 years or older."));
+  const before = (await state()).orders.length;
+  await submit(O.page, "Place order");
+  ok("blocked without confirmation", await visible(O.page, "Please confirm you are 18 or older"));
+  ok("no order was created", (await state()).orders.length === before);
+  await O.page.getByLabel("I confirm that I am 18 years or older.").check();
+  await submit(O.page, "Place order");
+  await O.page.waitForURL(/\/order\/C92-/, { timeout: 10000 }).catch(() => {});
+  ok("order placed after confirming", /\/order\/C92-/.test(O.page.url()));
+  const orders = (await state()).orders;
+  ok("exactly one new order, age recorded", orders.length === before + 1 && orders.at(-1).age_confirmed === true);
+});
+
+await step("dine-in via a table QR link", async () => {
+  await O.page.goto(`${BASE}/menu`);
+  await O.page.getByRole("button", { name: "Add Plain Chips to cart" }).click();
+  await O.page.goto(`${BASE}/checkout?table=tabletoken7`);
+  ok("shows the table and no delivery form", await visible(O.page, "T7") && (await O.page.getByLabel("Street, area or building").count()) === 0);
+  await submit(O.page, "Place order");
+  await O.page.waitForURL(/\/order\/C92-/, { timeout: 10000 }).catch(() => {});
+  ok("dine-in order created for the table, no delivery fee", await visible(O.page, "Table T7"));
+  const o = (await state()).orders.at(-1);
+  ok("stored as dine_in with zero fee", o.type === "dine_in" && o.delivery_fee === 0 && o.payment_method === "cash");
+});
+
+await step("unavailable and tampered cart contents", async () => {
+  const stew = (await state()).menu_items_public.find((i) => i.name === "Sold Out Stew");
+  const chips = (await state()).menu_items_public.find((i) => i.name === "Plain Chips");
+  await O.page.goto(`${BASE}/menu`);
+  await O.page.evaluate(([k, a, b]) => localStorage.setItem(k, JSON.stringify([
+    { key: "x", itemId: a, quantity: 1, optionIds: [], notes: "" },
+    { key: "y", itemId: b, quantity: 999, optionIds: [], notes: "", price: 1 },
+    "junk", null,
+  ])), [CART_KEY, stew.id, chips.id]);
+  await O.page.goto(`${BASE}/cart`);
+  ok("unavailable item is flagged", await visible(O.page, "Currently unavailable"));
+  ok("quantity is clamped to 20", await visible(O.page, money(40000)));
+  ok("checkout is blocked until the cart is fixed", await O.page.getByRole("button", { name: "Fix the items above to continue" }).isDisabled());
+  await O.page.getByRole("button", { name: "Remove", exact: true }).first().click();
+  ok("after removal checkout is offered", await O.page.getByRole("link", { name: "Checkout" }).isVisible());
+  await O.page.evaluate((k) => localStorage.removeItem(k), CART_KEY);
+});
+
+await step("orders are private to their owner", async () => {
+  const anon = await newCtx("10.20.0.2");
+  await anon.page.goto(`${BASE}/order/${firstOrderNumber}`);
+  ok("signed-out visitor is sent to sign in", await toLogin(anon.page), anon.page.url());
+  const other = await newCtx("10.20.0.3");
+  await register(other.page, { nickname: "Stranger1", phone: "0888 555 111", secret: "649270" });
+  await other.page.waitForURL(/\/account/, { timeout: 8000 }).catch(() => {});
+  const resp = await other.page.goto(`${BASE}/order/${firstOrderNumber}`);
+  const body = await other.page.locator("body").innerText();
+  ok("another customer sees the not-found page", body.includes("could not be found") || resp.status() === 404, body.slice(0, 120));
+  ok("and sees none of the order", !body.includes("Plain Chips") && !body.includes("Thank you"));
+});
+
+await step("empty cart checkout and cart pages are friendly", async () => {
+  await O.page.goto(`${BASE}/cart`);
+  ok("empty cart message", await visible(O.page, "Your cart is empty."));
+  await O.page.goto(`${BASE}/checkout`);
+  ok("empty checkout message", await visible(O.page, "Your cart is empty."));
 });
 
 console.log("\nBrowser health");

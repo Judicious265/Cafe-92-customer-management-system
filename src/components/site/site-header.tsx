@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import Image from "next/image";
 import Link from "next/link";
+import { CartLink } from "@/components/cart/cart-link";
 import { AuthNav, SignInLink } from "./auth-nav";
 
 const NAV = [
@@ -27,6 +28,7 @@ export function SiteHeader({ name }: { name: string }) {
               {n.label}
             </Link>
           ))}
+          <CartLink />
           <Suspense fallback={<SignInLink />}>
             <AuthNav />
           </Suspense>

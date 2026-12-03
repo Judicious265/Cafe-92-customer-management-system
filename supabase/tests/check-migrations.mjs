@@ -231,5 +231,126 @@ await test("staff permission model: waiter can read orders, cannot touch finance
   }, u.id);
 });
 
+
+// --- Phase 6: place_order ---------------------------------------------------------------
+console.log("Order placement");
+const p6q = async (sql, params) => (await db.query(sql, params)).rows[0];
+const kitchenCat = await p6q(`insert into menu_categories (name, station) values ('P6 Mains','kitchen') returning id`);
+const barCat = await p6q(`insert into menu_categories (name, station, is_alcoholic) values ('P6 Beer','bar',true) returning id`);
+const rice = await p6q(`insert into menu_items (category_id, name, price) values ($1,'P6 Rice',5000) returning id`, [kitchenCat.id]);
+const soldOut = await p6q(`insert into menu_items (category_id, name, price, is_available) values ($1,'P6 Gone',3000,false) returning id`, [kitchenCat.id]);
+const beer = await p6q(`insert into menu_items (category_id, name, price) values ($1,'P6 Lager',2500) returning id`, [barCat.id]);
+const sizeL = await p6q(`insert into menu_item_customisations (menu_item_id, group_name, option_name, price_delta) values ($1,'Size','Large',1000) returning id`, [rice.id]);
+const sizeM = await p6q(`insert into menu_item_customisations (menu_item_id, group_name, option_name, price_delta) values ($1,'Size','Medium',500) returning id`, [rice.id]);
+const extraA = await p6q(`insert into menu_item_customisations (menu_item_id, group_name, option_name, price_delta, allow_multiple) values ($1,'Extras','Egg',300,true) returning id`, [rice.id]);
+const extraB = await p6q(`insert into menu_item_customisations (menu_item_id, group_name, option_name, price_delta, allow_multiple) values ($1,'Extras','Chilli',200,true) returning id`, [rice.id]);
+const p6zone = await p6q(`insert into delivery_zones (name) values ('P6 Area 47') returning id`);
+const noFeeZone = await p6q(`insert into delivery_zones (name) values ('P6 No fee') returning id`);
+await db.exec(`insert into delivery_fees (zone_id, fee, effective_from) values ('${p6zone.id}', 1000, now() - interval '2 days'), ('${p6zone.id}', 2000, now() - interval '1 hour'), ('${p6zone.id}', 9999, now() + interval '1 day')`);
+const tbl = await p6q(`insert into tables (label) values ('P6-T1') returning id, qr_token`);
+const buyer = await p6q(`insert into customers (nickname, phone, credential_hash) values ('p6buyer','+265991000001','x') returning id`);
+const other = await p6q(`insert into customers (nickname, phone, credential_hash) values ('p6other','+265991000002','x') returning id`);
+
+let keyN = 0;
+const base = (over = {}) => ({
+  customer_id: buyer.id, idempotency_key: `p6-key-${++keyN}-abcdef`, type: "delivery", payment_method: "cash",
+  delivery_zone_id: p6zone.id, delivery_address: "Area 47 Sector 3, house 12", delivery_phone: "+265991000001",
+  items: [{ menu_item_id: rice.id, quantity: 2, option_ids: [sizeL.id, extraA.id] }], ...over,
+});
+const place = (p) => db.query(`select place_order($1::jsonb) as r`, [JSON.stringify(p)]).then((r) => r.rows[0].r);
+
+let firstOrder;
+await test("delivery order: server prices, latest effective fee, future fee ignored", async () => {
+  firstOrder = await place(base());
+  // (5000+1000+300)*2 = 12600 ; fee 2000 (not 1000, not the future 9999)
+  assert(Number(firstOrder.total) === 14600, `total was ${firstOrder.total}`);
+  assert(/^C92-\d{8}-\d{4}$/.test(firstOrder.order_number), "bad order number " + firstOrder.order_number);
+  const o = await p6q(`select * from orders where id = $1`, [firstOrder.order_id]);
+  assert(Number(o.subtotal) === 12600 && Number(o.delivery_fee) === 2000 && o.status === "pending", "order row wrong");
+  const it = await p6q(`select * from order_items where order_id = $1`, [firstOrder.order_id]);
+  assert(Number(it.unit_price) === 6300 && it.station === "kitchen" && it.item_name === "P6 Rice", "item snapshot wrong");
+  assert(it.customisations.length === 2, "options not snapshotted");
+  const pay = await p6q(`select * from payments where order_id = $1`, [firstOrder.order_id]);
+  assert(pay.status === "pending" && Number(pay.amount) === 14600, "payment record wrong");
+  const h = await p6q(`select count(*)::int n from order_status_history where order_id = $1 and to_status = 'pending'`, [firstOrder.order_id]);
+  assert(h.n === 1, "no initial history row");
+});
+await test("snapshot survives later price changes", async () => {
+  await db.exec(`update menu_items set price = 99999 where id = '${rice.id}'`);
+  const it = await p6q(`select unit_price from order_items where order_id = $1`, [firstOrder.order_id]);
+  await db.exec(`update menu_items set price = 5000 where id = '${rice.id}'`);
+  assert(Number(it.unit_price) === 6300, "snapshot changed");
+});
+await test("same idempotency key replays the same order, creates nothing new", async () => {
+  const p = base();
+  const a = await place(p); const b = await place(p);
+  assert(a.order_id === b.order_id && b.replayed === true && a.replayed === false, "not replayed");
+  assert((await p6q(`select count(*)::int n from orders where idempotency_key = $1`, [p.idempotency_key])).n === 1, "duplicate order");
+});
+await test("another customer cannot replay someone else's key", async () => {
+  const p = base(); await place(p);
+  await expectError(place({ ...p, customer_id: other.id }), /Invalid request/, "replay");
+});
+await test("order numbers are unique and increasing", async () => {
+  const a = await place(base()); const b = await place(base());
+  assert(a.order_number < b.order_number, "not increasing");
+});
+await test("dine-in via QR token opens one table session and reuses it", async () => {
+  const mk = () => place({ customer_id: buyer.id, idempotency_key: `p6-dine-${++keyN}-abcdef`, type: "dine_in",
+    payment_method: "cash", table_token: tbl.qr_token, items: [{ menu_item_id: rice.id, quantity: 1 }] });
+  const a = await mk(); const b = await mk();
+  const oa = await p6q(`select * from orders where id = $1`, [a.order_id]);
+  const ob = await p6q(`select * from orders where id = $1`, [b.order_id]);
+  assert(oa.table_id === tbl.id && oa.table_session_id === ob.table_session_id, "session not reused");
+  assert(Number(oa.delivery_fee) === 0, "dine-in charged delivery");
+});
+await test("invalid table token is rejected", async () => {
+  await expectError(place({ customer_id: buyer.id, idempotency_key: "p6-bad-table-xx", type: "dine_in", payment_method: "cash",
+    table_token: "nope", items: [{ menu_item_id: rice.id, quantity: 1 }] }), /table code/, "table");
+});
+await test("alcohol requires age confirmation; confirmed order records it", async () => {
+  const items = [{ menu_item_id: beer.id, quantity: 1 }];
+  await expectError(place(base({ items })), /18 or older/, "alcohol");
+  const ok = await place(base({ items, age_confirmed: true }));
+  assert((await p6q(`select age_confirmed from orders where id = $1`, [ok.order_id])).age_confirmed === true, "flag not stored");
+  const plain = await place(base({ age_confirmed: true }));
+  assert((await p6q(`select age_confirmed from orders where id = $1`, [plain.order_id])).age_confirmed === false, "non-alcohol order marked age-confirmed");
+});
+await test("unavailable items, bad quantities, empty cart are rejected", async () => {
+  await expectError(place(base({ items: [{ menu_item_id: soldOut.id, quantity: 1 }] })), /unavailable/, "sold out");
+  await expectError(place(base({ items: [{ menu_item_id: rice.id, quantity: 0 }] })), /Quantity/, "qty 0");
+  await expectError(place(base({ items: [{ menu_item_id: rice.id, quantity: 21 }] })), /Quantity/, "qty 21");
+  await expectError(place(base({ items: [] })), /empty/, "empty");
+});
+await test("option rules: single-choice groups, foreign options, duplicates", async () => {
+  await expectError(place(base({ items: [{ menu_item_id: rice.id, quantity: 1, option_ids: [sizeL.id, sizeM.id] }] })), /only one/, "two sizes");
+  const ok = await place(base({ items: [{ menu_item_id: rice.id, quantity: 1, option_ids: [extraA.id, extraB.id] }] }));
+  assert(Number(ok.total) === 5000 + 300 + 200 + 2000, `multi-extras total ${ok.total}`);
+  await expectError(place(base({ items: [{ menu_item_id: rice.id, quantity: 1, option_ids: [extraA.id, extraA.id] }] })), /Duplicate/, "dup");
+  const barOpt = await p6q(`insert into menu_item_customisations (menu_item_id, group_name, option_name, price_delta) values ($1,'Size','Pint',0) returning id`, [beer.id]);
+  await expectError(place(base({ items: [{ menu_item_id: rice.id, quantity: 1, option_ids: [barOpt.id] }] })), /no longer available/, "foreign option");
+});
+await test("delivery validation: zone, fee, address, phone", async () => {
+  await expectError(place(base({ delivery_zone_id: noFeeZone.id })), /not available yet/, "no fee");
+  await expectError(place(base({ delivery_zone_id: null })), /delivery area/, "no zone");
+  await expectError(place(base({ delivery_address: "x" })), /address/, "address");
+  await expectError(place(base({ delivery_phone: "0991000001" })), /phone number/, "phone");
+});
+await test("unknown customer and short keys are rejected", async () => {
+  await expectError(place(base({ customer_id: "00000000-0000-0000-0000-000000000000" })), /sign in/, "customer");
+  await expectError(place(base({ idempotency_key: "short" })), /Invalid request/, "key");
+});
+await test("place_order is not callable by anon or logged-in staff roles", async () => {
+  for (const role of ["anon", "authenticated"]) {
+    await asRole(role, () => expectError(place(base()), /permission denied/, role));
+  }
+});
+await test("delivery_zones_public shows current fee only", async () => {
+  await asRole("anon", async () => {
+    const r = (await db.query(`select * from delivery_zones_public where name = 'P6 Area 47'`)).rows[0];
+    assert(Number(r.fee) === 2000, `fee ${r?.fee}`);
+  });
+});
+
 console.log(`\n${passes} passed, ${failures} failed`);
 process.exit(failures ? 1 : 0);

@@ -142,7 +142,7 @@ export async function getMenu(): Promise<{ categories: MenuCategory[]; items: Me
       .order("name", { ascending: true }),
     db
       .from("menu_item_customisations")
-      .select("id, menu_item_id, group_name, option_name, price_delta"),
+      .select("id, menu_item_id, group_name, option_name, price_delta, allow_multiple"),
   ]);
   if (cats.error || items.error) return { categories: [], items: [] };
 

@@ -12,6 +12,7 @@ Next.js (App Router) + TypeScript + Tailwind v4 + Supabase. Built phase by phase
    - `supabase/migrations/003_seed_rbac.sql`
    - `supabase/migrations/004_public_content.sql` (public views, testimonials, `public-media` storage bucket)
    - `supabase/migrations/005_customer_auth.sql` (sessions, SMS codes, rate limiter, function lockdown)
+   - `supabase/migrations/006_place_order.sql` (transactional `place_order()`, option groups, public delivery fees)
 4. `npm run dev`, then open http://localhost:3000 and http://localhost:3000/design
 
 ## Structure
@@ -47,11 +48,23 @@ Set `AT_USERNAME`, `AT_API_KEY` (and optionally `AT_SENDER_ID`). Use username `s
 Without credentials: in development the code is printed to the server console; in production verification and recovery show a clear "SMS is not set up" message instead of sending anything.
 The request format follows Africa's Talking's classic `/version1/messaging` API. It has been tested against a stand-in only; send one real message in their sandbox before launch, and use `AT_BASE_URL` if their endpoint differs.
 
+## Cart and ordering (Phase 6)
+
+Pages: `/cart`, `/checkout`, `/order/[orderNumber]` (confirmation). The menu has "Add to cart"; items with options open a dialog.
+
+- **The cart holds choices, not prices** (browser localStorage: item, options, quantity, note). Prices and availability are re-read from the live menu for display, and recomputed by the database when the order is placed, so a tampered cart cannot change what is charged.
+- **`place_order()`** is one transaction: validates items, options (single-choice groups unless `allow_multiple`), availability, alcohol age confirmation, delivery zone and the current fee; snapshots names and prices onto `order_items`; creates the `payments` row (always `pending`: electronic payments are never marked paid without evidence, Phase 10); writes the first status-history row. It is callable only by the server (service role).
+- **Idempotency:** each checkout attempt has one key, so a double tap or retry returns the same order instead of creating a second.
+- **Order numbers** `C92-YYYYMMDD-NNNN` come from a per-day counter inside the same transaction and are never reused.
+- **Delivery** needs an active zone with a fee (admins manage zones and fees in Phase 11; until then insert rows in `delivery_zones` and `delivery_fees`). **Dine-in** works from `/checkout?table=<qr_token>`; the QR landing flow and waiter views arrive in Phase 7.
+- Rate limits: 10 orders per customer and 30 per IP per 10 minutes. Only messages prefixed `C92:` in SQL are shown to customers; anything else is logged and replaced with a generic message.
+- Promotions and discounts are not applied yet (`discount` is always 0).
+
 ## Testing
 
 - `npm test` unit tests for phone, validation, tokens and the SMS client.
 - `npm run db:check` runs all migrations on a real Postgres engine (PGlite) and asserts the constraints, order numbering, status rules and row-level security.
-- `npm run test:e2e` drives every account flow in a real browser against stand-ins for Supabase and the SMS gateway (needs `npm i -D playwright && npx playwright install chromium`).
+- `npm run test:e2e` drives every account and ordering flow in a real browser against stand-ins for Supabase and the SMS gateway (needs `npx playwright install chromium`; set `E2E_CHROMIUM` to use an existing Chromium binary).
 
 ## Notes
 

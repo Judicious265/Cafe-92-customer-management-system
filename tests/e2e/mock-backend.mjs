@@ -2,7 +2,30 @@
 import http from "node:http";
 import { randomUUID } from "node:crypto";
 
-const T = { customers: [], customer_sessions: [], phone_otps: [], orders: [] };
+const T = { customers: [], customer_sessions: [], phone_otps: [], orders: [],
+  menu_categories: [], menu_items_public: [], menu_item_customisations: [], delivery_zones_public: [], tables: [] };
+
+// Seed data for the ordering flows. Real validation lives in SQL (place_order) and is tested by `npm run db:check`;
+// this stand-in only mirrors enough of it to exercise the web app end to end.
+const id = () => randomUUID();
+const catFood = { id: id(), name: "Mains", station: "kitchen", is_alcoholic: false, sort_order: 1 };
+const catBeer = { id: id(), name: "Beers", station: "bar", is_alcoholic: true, sort_order: 2 };
+T.menu_categories.push(catFood, catBeer);
+const mk = (category_id, name, price, extra = {}) => ({ id: id(), category_id, name, description: null, price, image_url: null, is_available: true, is_special: false, ...extra });
+const rice = mk(catFood.id, "Chicken and Rice", 5000);
+const chips = mk(catFood.id, "Plain Chips", 2000);
+const gone = mk(catFood.id, "Sold Out Stew", 4000, { is_available: false });
+const lager = mk(catBeer.id, "Carlsberg", 2500);
+T.menu_items_public.push(rice, chips, gone, lager);
+const opt = (menu_item_id, group_name, option_name, price_delta, allow_multiple = false) => ({ id: id(), menu_item_id, group_name, option_name, price_delta, allow_multiple });
+const large = opt(rice.id, "Size", "Large", 1000);
+const medium = opt(rice.id, "Size", "Medium", 500);
+const egg = opt(rice.id, "Extras", "Egg", 300, true);
+T.menu_item_customisations.push(large, medium, egg);
+const zone = { id: id(), name: "Area 47", fee: 2000 };
+T.delivery_zones_public.push(zone);
+T.tables.push({ id: id(), label: "T7", qr_token: "tabletoken7", is_active: true });
+let orderSeq = 1000; // keeps clear of order numbers seeded by other tests
 const limits = new Map();
 const sms = [];
 
@@ -77,6 +100,50 @@ http.createServer(async (req, res) => {
     return json(res, 200, e.hits <= p_limit);
   }
 
+  if (path === "/rest/v1/rpc/place_order") {
+    const { p } = JSON.parse(bodyText);
+    const fail = (m) => json(res, 400, { code: "P0001", message: m });
+    if (T.orders.some((o) => o.idempotency_key === p.idempotency_key)) {
+      const o = T.orders.find((x) => x.idempotency_key === p.idempotency_key);
+      return json(res, 200, { order_id: o.id, order_number: o.order_number, total: o.total, replayed: true });
+    }
+    const customer = T.customers.find((c) => c.id === p.customer_id);
+    if (!customer) return fail("C92: Please sign in to place an order.");
+    let subtotal = 0, alcohol = false;
+    const order_items = [];
+    for (const l of p.items) {
+      const it = T.menu_items_public.find((x) => x.id === l.menu_item_id);
+      if (!it) return fail("C92: An item in your cart is no longer on the menu.");
+      if (!it.is_available) return fail(`C92: "${it.name}" is currently unavailable. Please remove it from your cart.`);
+      const cat = T.menu_categories.find((c) => c.id === it.category_id);
+      if (cat.is_alcoholic) alcohol = true;
+      const opts = l.option_ids.map((oid) => T.menu_item_customisations.find((c) => c.id === oid && c.menu_item_id === it.id));
+      if (opts.some((o) => !o)) return fail("C92: An option is no longer available.");
+      const unit = it.price + opts.reduce((n, o) => n + o.price_delta, 0);
+      subtotal += unit * l.quantity;
+      order_items.push({ id: id(), item_name: it.name, unit_price: unit, quantity: l.quantity, notes: l.notes,
+        customisations: opts.map((o) => ({ group: o.group_name, option: o.option_name, price_delta: o.price_delta })) });
+    }
+    if (alcohol && !p.age_confirmed) return fail("C92: Please confirm you are 18 or older to order alcohol.");
+    let fee = 0, table_id = null, delivery_zone_id = null;
+    if (p.type === "delivery") {
+      const z = T.delivery_zones_public.find((x) => x.id === p.delivery_zone_id);
+      if (!z) return fail("C92: Please choose a delivery area in Lilongwe.");
+      fee = z.fee; delivery_zone_id = z.id;
+    } else {
+      const t = T.tables.find((x) => x.qr_token === p.table_token);
+      if (!t) return fail("C92: This table code is not valid. Please scan the QR code again.");
+      table_id = t.id;
+    }
+    const order = { id: id(), order_number: `C92-20261203-${String(++orderSeq).padStart(4, "0")}`, idempotency_key: p.idempotency_key,
+      customer_id: customer.id, type: p.type, status: "pending", subtotal, delivery_fee: fee, total: subtotal + fee,
+      payment_method: p.payment_method, payment_status: "pending", delivery_address: p.delivery_address ?? null,
+      delivery_phone: p.delivery_phone ?? null, special_instructions: p.special_instructions, age_confirmed: alcohol && p.age_confirmed,
+      table_id, delivery_zone_id, order_items, created_at: new Date().toISOString() };
+    T.orders.push(order);
+    return json(res, 200, { order_id: order.id, order_number: order.order_number, total: order.total, replayed: false });
+  }
+
   // --- PostgREST tables -----------------------------------------------------------
   const m = path.match(/^\/rest\/v1\/([a-z_]+)$/);
   if (!m) return json(res, 404, { message: "not found" });
@@ -102,6 +169,11 @@ http.createServer(async (req, res) => {
     let list = applyFilters(rows, url.searchParams);
     if ((url.searchParams.get("select") ?? "").includes("order_items(")) {
       list = list.map((o) => ({ ...o, order_items: o.order_items ?? [] }));
+    }
+    if ((url.searchParams.get("select") ?? "").includes("tables(")) {
+      list = list.map((o) => ({ ...o,
+        tables: T.tables.find((t) => t.id === o.table_id) ?? null,
+        delivery_zones: T.delivery_zones_public.find((z) => z.id === o.delivery_zone_id) ?? null }));
     }
     return respondRows(list);
   }
