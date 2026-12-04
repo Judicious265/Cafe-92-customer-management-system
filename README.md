@@ -6,7 +6,7 @@ Next.js (App Router) + TypeScript + Tailwind v4 + Supabase. Built phase by phase
 
 1. `npm install`
 2. Copy `.env.example` to `.env.local` and fill in your Supabase keys.
-3. In the Supabase SQL editor, run in order:
+3. Easiest: paste `supabase/all-migrations.sql` into the Supabase SQL editor and run it once on a new project (rebuild it with `npm run db:bundle` after editing a migration). Or run these in order:
    - `supabase/migrations/001_cafe92_schema.sql`
    - `supabase/migrations/002_rls_completion.sql`
    - `supabase/migrations/003_seed_rbac.sql`

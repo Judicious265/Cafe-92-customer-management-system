@@ -9,7 +9,9 @@
     "lint": "eslint",
     "db:check": "node supabase/tests/check-migrations.mjs",
     "test": "node --test \"src/**/*.test.ts\"",
-    "test:e2e": "bash tests/e2e/run.sh"
+    "test:e2e": "bash tests/e2e/run.sh",
+    "db:bundle": "bash supabase/tests/bundle.sh",
+    "db:check:bundle": "BUNDLE=1 node supabase/tests/check-migrations.mjs"
   },
   "dependencies": {
     "@node-rs/argon2": "^2.2.2",

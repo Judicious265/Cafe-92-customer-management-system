@@ -57,8 +57,15 @@ async function asRole(role, fn, sub) {
 // --- 1. migrations apply, in order ----------------------------------------------------
 console.log("Migrations");
 const files = readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort();
-for (const f of files) {
-  await test(`apply ${f}`, async () => { await db.exec(readFileSync(join(migrationsDir, f), "utf8")); });
+if (process.env.BUNDLE === "1") {
+  // Same checks, but the schema is built from the single pasteable file.
+  await test("apply supabase/all-migrations.sql as one script", async () => {
+    await db.exec(readFileSync(join(here, "..", "all-migrations.sql"), "utf8"));
+  });
+} else {
+  for (const f of files) {
+    await test(`apply ${f}`, async () => { await db.exec(readFileSync(join(migrationsDir, f), "utf8")); });
+  }
 }
 if (failures) { console.log(`\nMigrations failed to apply; stopping.`); process.exit(1); }
 
