@@ -13,7 +13,8 @@ Next.js (App Router) + TypeScript + Tailwind v4 + Supabase. Built phase by phase
    - `supabase/migrations/004_public_content.sql` (public views, testimonials, `public-media` storage bucket)
    - `supabase/migrations/005_customer_auth.sql` (sessions, SMS codes, rate limiter, function lockdown)
    - `supabase/migrations/006_place_order.sql` (transactional `place_order()`, option groups, public delivery fees)
-4. `npm run dev`, then open http://localhost:3000 and http://localhost:3000/design
+4. Optional sample data: run `supabase/seed.sql` in the SQL editor (placeholder menu, prices, delivery areas and tables; edit them to the real Cafe 92 values before launch).
+5. `npm run dev`, then open http://localhost:3000 and http://localhost:3000/design
 
 ## Structure
 

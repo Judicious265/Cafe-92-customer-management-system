@@ -359,5 +359,22 @@ await test("delivery_zones_public shows current fee only", async () => {
   });
 });
 
+
+// --- Sample seed ------------------------------------------------------------------------
+console.log("Sample seed");
+await test("seed.sql runs, is repeatable, and the sample menu is orderable", async () => {
+  const seed = readFileSync(join(here, "..", "seed.sql"), "utf8");
+  await db.exec(seed);
+  const count = async () => (await db.query(`select (select count(*) from menu_items where name in ('Chicken and Chips','Coffee'))::int a, (select count(*) from delivery_fees f join delivery_zones z on z.id=f.zone_id where z.name='Area 3')::int b, (select count(*) from tables where label='T1')::int c`)).rows[0];
+  const first = await count();
+  await db.exec(seed);
+  const second = await count();
+  assert(JSON.stringify(first) === JSON.stringify(second) && first.a === 2 && first.b === 1 && first.c === 1, "seed not idempotent: " + JSON.stringify([first, second]));
+  const item = (await db.query(`select id from menu_items where name = 'Chicken and Chips'`)).rows[0];
+  const z = (await db.query(`select id from delivery_zones where name = 'Area 3'`)).rows[0];
+  const c = (await db.query(`select id from customers limit 1`)).rows[0];
+  const r = (await db.query(`select place_order($1::jsonb) r`, [JSON.stringify({ customer_id: c.id, idempotency_key: "seed-order-test-1", type: "delivery", payment_method: "cash", delivery_zone_id: z.id, delivery_address: "Area 3 test road", delivery_phone: "+265991000001", items: [{ menu_item_id: item.id, quantity: 1 }] })])).rows[0].r;
+  assert(Number(r.total) === 11500, "unexpected total " + r.total);
+});
 console.log(`\n${passes} passed, ${failures} failed`);
 process.exit(failures ? 1 : 0);
