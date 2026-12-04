@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
+import { AutoRefresh } from "@/components/common/auto-refresh";
 import { Button } from "@/components/ui/button";
 import { StatusBadge, type OrderStatus } from "@/components/ui/status-badge";
 import { getCurrentCustomer } from "@/lib/auth/session";
@@ -36,8 +37,11 @@ async function OrderContent({ params }: { params: Promise<{ orderNumber: string 
   if (!data) notFound();
   const o = data as unknown as OrderDetail;
 
+  const finished = o.status === "completed" || o.status === "cancelled" || o.status === "delivered";
+
   return (
     <div className="flex flex-col gap-6">
+      {!finished && <AutoRefresh seconds={10} />}
       <div role="status" className="rounded-lg border border-success/40 bg-success/10 p-4">
         <p className="font-semibold text-success">Thank you! We have received your order.</p>
         <p className="mt-1 text-sm">

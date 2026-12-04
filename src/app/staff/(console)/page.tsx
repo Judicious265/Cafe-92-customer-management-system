@@ -1,0 +1,26 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { Button } from "@/components/ui/button";
+import { AccessDenied } from "@/components/staff/access-denied";
+import { ROLE_LABELS, TABLE_ADMIN_ROLES, WAITER_ROLES, checkStaff } from "@/lib/staff/session";
+
+export const metadata: Metadata = { title: "Home" };
+
+export default async function StaffHome() {
+  const access = await checkStaff();
+  if (!access.ok) return <AccessDenied reason={access.reason} />;
+  const staff = access.staff;
+  return (
+    <main>
+      <h1 className="text-3xl font-semibold">Hello, {staff.name}</h1>
+      <p className="mt-1 text-muted-foreground">Signed in as {ROLE_LABELS[staff.role]}.</p>
+      <div className="mt-6 flex flex-wrap gap-3">
+        {WAITER_ROLES.includes(staff.role) && <Button asChild><Link href="/staff/waiter">Dine-in orders</Link></Button>}
+        {TABLE_ADMIN_ROLES.includes(staff.role) && <Button asChild variant="outline"><Link href="/staff/tables">Table QR codes</Link></Button>}
+      </div>
+      {!WAITER_ROLES.includes(staff.role) && !TABLE_ADMIN_ROLES.includes(staff.role) && (
+        <p className="mt-6 text-sm text-muted-foreground">Your dashboard is not available yet. It arrives in a later phase.</p>
+      )}
+    </main>
+  );
+}

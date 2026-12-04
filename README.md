@@ -13,6 +13,7 @@ Next.js (App Router) + TypeScript + Tailwind v4 + Supabase. Built phase by phase
    - `supabase/migrations/004_public_content.sql` (public views, testimonials, `public-media` storage bucket)
    - `supabase/migrations/005_customer_auth.sql` (sessions, SMS codes, rate limiter, function lockdown)
    - `supabase/migrations/006_place_order.sql` (transactional `place_order()`, option groups, public delivery fees)
+   - `supabase/migrations/007_staff_orders.sql` (staff order functions, table sessions, new-order notifications, closes a staff-update loophole)
 4. Optional sample data: run `supabase/seed.sql` in the SQL editor (placeholder menu, prices, delivery areas and tables; edit them to the real Cafe 92 values before launch).
 5. `npm run dev`, then open http://localhost:3000 and http://localhost:3000/design
 
@@ -60,6 +61,17 @@ Pages: `/cart`, `/checkout`, `/order/[orderNumber]` (confirmation). The menu has
 - **Delivery** needs an active zone with a fee (admins manage zones and fees in Phase 11; until then insert rows in `delivery_zones` and `delivery_fees`). **Dine-in** works from `/checkout?table=<qr_token>`; the QR landing flow and waiter views arrive in Phase 7.
 - Rate limits: 10 orders per customer and 30 per IP per 10 minutes. Only messages prefixed `C92:` in SQL are shown to customers; anything else is logged and replaced with a generic message.
 - Promotions and discounts are not applied yet (`discount` is always 0).
+
+## Dine-in and the waiter dashboard (Phase 7)
+
+**Customers:** each table has a QR code pointing to `/t/<token>`. Scanning it remembers the table (HttpOnly cookie, 12 hours), shows "Ordering for table T7", and checkout sends the order to that table. "Not at this table?" (`/t/leave`) switches back to delivery. Orders from the same table share one open **table session**; a session left open for 12 hours is closed automatically. The customer's order page refreshes itself while the order is in progress.
+
+**Staff:** sign in at `/staff/login` (Supabase Auth, email and password; no self-signup). Create staff as described in `supabase/create-staff.sql`.
+- `/staff/waiter` (waiter, supervisor, manager): live board of dine-in orders in columns New, Accepted, In the kitchen or bar, Ready to serve, Served; table panel with open sessions and "yours" for assigned tables. Waiters accept, confirm (send to kitchen), mark served, or cancel with a reason before the kitchen has it. A waiter sees only unassigned orders and their own.
+- `/staff/tables` (supervisor, manager, admin): printable QR codes. Set `NEXT_PUBLIC_SITE_URL` to the real website first.
+- Staff change orders only through the database functions `advance_order()` and `close_table_session()`, which check the role, the allowed step, and record who did it in the append-only status history. **Migration 007 removes the direct-update permission that migration 001 gave staff**, which would have let any staff member edit payment status through the API.
+- New orders create a `notifications` row for the table's waiter (or all waiters; supervisors for delivery). The board polls every 8 seconds for now; instant push with sound is Phase 12.
+- Kitchen and bar progress (confirmed to preparing to ready) is Phase 8, so until then a confirmed order waits there; managers can move it for testing.
 
 ## Testing
 

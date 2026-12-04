@@ -502,6 +502,7 @@ await step("orders are private to their owner", async () => {
   await register(other.page, { nickname: "Stranger1", phone: "0888 555 111", secret: "649270" });
   await other.page.waitForURL(/\/account/, { timeout: 8000 }).catch(() => {});
   const resp = await other.page.goto(`${BASE}/order/${firstOrderNumber}`);
+  await other.page.getByText("could not be found").first().waitFor({ timeout: 8000 }).catch(() => {});
   const body = await other.page.locator("body").innerText();
   ok("another customer sees the not-found page", body.includes("could not be found") || resp.status() === 404, body.slice(0, 120));
   ok("and sees none of the order", !body.includes("Plain Chips") && !body.includes("Thank you"));
@@ -512,6 +513,160 @@ await step("empty cart checkout and cart pages are friendly", async () => {
   ok("empty cart message", await visible(O.page, "Your cart is empty."));
   await O.page.goto(`${BASE}/checkout`);
   ok("empty checkout message", await visible(O.page, "Your cart is empty."));
+});
+
+console.log("\nTable QR ordering and the waiter dashboard");
+const post = (path, body) => fetch(`${MOCK}${path}`, { method: "POST", body: JSON.stringify(body) });
+const staffSignIn = async (page, email, password) => {
+  await page.goto(`${BASE}/staff/login`);
+  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Password").fill(password);
+  await submit(page, "Sign in");
+};
+const inCol = (page, col, number) => page.getByRole("region", { name: col }).locator(`[data-order="${number}"]`).waitFor({ timeout: 12000 }).then(() => true, () => false);
+const card = (page, number) => page.locator(`[data-order="${number}"]`);
+const act = async (page, number, name) => {
+  const done = page.waitForResponse((r) => r.request().method() === "POST", { timeout: 15000 }).catch(() => null);
+  await card(page, number).getByRole("button", { name }).click();
+  await done; await sleep(1200);
+};
+let qrOrder, W;
+
+await step("scanning a table QR remembers the table and orders go to it", async () => {
+  const q = await newCtx("10.30.0.1");
+  await q.page.goto(`${BASE}/t/tabletoken7`);
+  await q.page.waitForURL(/\/menu/, { timeout: 8000 }).catch(() => {});
+  ok("QR link lands on the menu", q.page.url().endsWith("/menu"), q.page.url());
+  ok("banner names the table", await visible(q.page, "table T7"));
+  const c = (await q.ctx.cookies()).find((k) => k.name === "c92_table");
+  ok("table cookie is HttpOnly and scoped to the site", !!c && c.httpOnly && c.sameSite === "Lax" && c.path === "/", JSON.stringify(c));
+  await register(q.page, { nickname: "Diner_QR", phone: "0888 444 222", secret: "718305" });
+  await q.page.waitForURL(/\/account/, { timeout: 8000 }).catch(() => {});
+  await q.page.goto(`${BASE}/menu`);
+  await q.page.getByRole("button", { name: "Add Plain Chips to cart" }).click();
+  await q.page.goto(`${BASE}/checkout`); // no ?table= in the address: the remembered table is used
+  ok("checkout is for the table, with no delivery form", await visible(q.page, "T7") && (await q.page.getByLabel("Street, area or building").count()) === 0);
+  await submit(q.page, "Place order");
+  await q.page.waitForURL(/\/order\/C92-/, { timeout: 10000 }).catch(() => {});
+  qrOrder = q.page.url().split("/").pop();
+  ok("order placed for table T7", await visible(q.page, "Table T7"), q.page.url());
+  const st = await state();
+  const o = st.orders.find((x) => x.order_number === qrOrder);
+  ok("order is attached to the table's open session", !!o.table_session_id && st.table_sessions.some((x) => x.id === o.table_session_id && x.closed_at === null));
+  await q.page.goto(`${BASE}/t/leave`);
+  await q.page.waitForURL(/\/menu/).catch(() => {});
+  ok("'Not at this table?' forgets the table", (await q.page.getByText("Ordering for").count()) === 0 && !(await q.ctx.cookies()).some((k) => k.name === "c92_table"));
+  const bad = await newCtx("10.30.0.2");
+  await bad.page.goto(`${BASE}/t/not-a-real-table`);
+  ok("unknown QR code shows a helpful page", await visible(bad.page, "We couldn’t find that table"), bad.page.url());
+  ok("and sets no table cookie", !(await bad.ctx.cookies()).some((k) => k.name === "c92_table"));
+});
+
+await step("staff area needs sign-in; bad passwords are refused", async () => {
+  const anon = await newCtx("10.30.0.3");
+  await anon.page.goto(`${BASE}/staff/waiter`);
+  ok("signed-out visitor is sent to the staff login", anon.page.url().endsWith("/staff/login"), anon.page.url());
+  await staffSignIn(anon.page, "waiter@cafe92.test", "wrong-password");
+  ok("wrong password gives a plain message", await visible(anon.page, "That email or password is not correct."));
+  await staffSignIn(anon.page, "finance@cafe92.test", "Finance-Pass-2026");
+  await anon.page.waitForURL(/\/staff$/, { timeout: 8000 }).catch(() => {});
+  ok("finance can sign in but has no order pages", await visible(anon.page, "Your dashboard is not available yet."));
+  await anon.page.goto(`${BASE}/staff/waiter`);
+  ok("finance is turned away from the waiter dashboard", await visible(anon.page, "You can’t open this page") && (await anon.page.getByText("Wanda").count()) === 0);
+});
+
+await step("waiter sees new dine-in orders with everything needed", async () => {
+  W = await newCtx("10.30.0.4");
+  await staffSignIn(W.page, "waiter@cafe92.test", "Waiter-Pass-2026");
+  await W.page.waitForURL(/\/staff$/, { timeout: 8000 }).catch(() => {});
+  ok("signed in as the waiter", await visible(W.page, "Hello, Wanda Waiter"));
+  await W.page.goto(`${BASE}/staff/tables`);
+  ok("waiters cannot open the QR printing page", await visible(W.page, "You can’t open this page") && (await W.page.getByRole("img").count()) === 0);
+  await W.page.goto(`${BASE}/staff/waiter`);
+  await card(W.page, qrOrder).waitFor({ timeout: 10000 });
+  const text = await card(W.page, qrOrder).innerText();
+  ok("card shows table, order number, nickname, items and payment", text.includes("Table T7") && text.includes(qrOrder) && text.includes("Diner_QR") && text.includes("1 × Plain Chips") && text.includes("not paid"), text);
+  ok("new order sits in the New column", await inCol(W.page, /New/, qrOrder));
+  ok("tables panel shows T7 open", await visible(W.page, "Open since"));
+});
+
+await step("accept, confirm; the customer sees the progress", async () => {
+  await act(W.page, qrOrder, /Accept order/);
+  ok("order moved to Accepted", await inCol(W.page, /Accepted/, qrOrder));
+  const o1 = (await state()).orders.find((x) => x.order_number === qrOrder);
+  ok("accepting claimed the order for this waiter", !!o1.assigned_waiter_id && o1.status === "received");
+  await act(W.page, qrOrder, /Confirm and send to kitchen/);
+  ok("order is now with the kitchen", await inCol(W.page, /In the kitchen/, qrOrder));
+  ok("no waiter buttons while the kitchen has it", (await card(W.page, qrOrder).getByRole("button").count()) === 0);
+  const cust = await newCtx("10.30.0.5");
+  await login(cust.page, "Diner_QR", "718305");
+  await cust.page.waitForURL(/\/account/, { timeout: 8000 }).catch(() => {});
+  await cust.page.goto(`${BASE}/order/${qrOrder}`);
+  ok("customer sees the new status", await visible(cust.page, "Confirmed"));
+  await post("/__order/status", { order_number: qrOrder, status: "ready" }); // the kitchen finishes (Phase 8)
+  ok("customer page updates by itself", await cust.page.getByText("Ready", { exact: true }).first().waitFor({ timeout: 15000 }).then(() => true, () => false));
+});
+
+await step("ready orders are served; served tables can be closed", async () => {
+  await W.page.reload();
+  ok("order appears under Ready to serve", await inCol(W.page, /Ready to serve/, qrOrder));
+  await act(W.page, qrOrder, /Mark as served/);
+  ok("order is Served", await inCol(W.page, /Served/, qrOrder));
+});
+
+await step("cancelling needs a reason and is recorded", async () => {
+  const q = await newCtx("10.30.0.6");
+  await login(q.page, "Diner_QR", "718305");
+  await q.page.waitForURL(/\/account/, { timeout: 8000 }).catch(() => {});
+  await q.page.goto(`${BASE}/t/tabletoken7`);
+  await q.page.waitForURL(/\/menu/).catch(() => {});
+  await q.page.getByRole("button", { name: "Add Plain Chips to cart" }).click();
+  await q.page.goto(`${BASE}/checkout`);
+  await submit(q.page, "Place order");
+  await q.page.waitForURL(/\/order\/C92-/, { timeout: 10000 }).catch(() => {});
+  const second = q.page.url().split("/").pop();
+  await W.page.reload();
+  await card(W.page, second).waitFor({ timeout: 10000 });
+  await card(W.page, second).getByText("Cancel this order").click();
+  await card(W.page, second).getByRole("button", { name: /Cancel order/ }).click();
+  ok("browser requires a reason", (await state()).orders.find((x) => x.order_number === second).status === "pending");
+  await card(W.page, second).getByLabel("Reason (required)").fill("Guest changed their mind");
+  await act(W.page, second, /Cancel order/);
+  const st = await state();
+  ok("order cancelled with the reason in the history", st.orders.find((x) => x.order_number === second).status === "cancelled" && st.order_status_history.some((h) => h.note === "Guest changed their mind" && h.to_status === "cancelled"));
+  ok("cancelled order leaves the dashboard", (await card(W.page, second).count()) === 0);
+  // An earlier test left another pending T7 order; the table cannot close until it is dealt with.
+  await W.page.reload();
+  const leftovers = (await state()).orders.filter((x) => x.type === "dine_in" && x.status === "pending").map((x) => x.order_number);
+  const hasBtn = async () => (await W.page.getByRole("button", { name: "Close table T7" }).count()) === 1;
+  ok("table with an order still pending cannot be closed", leftovers.length > 0 && !(await hasBtn()));
+  for (const n of leftovers) {
+    await card(W.page, n).waitFor({ timeout: 10000 });
+    await card(W.page, n).getByText("Cancel this order").click();
+    await card(W.page, n).getByLabel("Reason (required)").fill("Test clean-up");
+    await act(W.page, n, /Cancel order/);
+  }
+  await W.page.reload();
+  const closeBtn = W.page.getByRole("button", { name: "Close table T7" });
+  ok("table with only finished orders can be closed", await closeBtn.waitFor({ timeout: 10000 }).then(() => true, () => false));
+  await closeBtn.click(); await sleep(1500);
+  ok("closing the table ends its session", (await state()).table_sessions.filter((x) => x.closed_at !== null).length === 1);
+});
+
+await step("manager prints table QR codes; sign-out ends the staff session", async () => {
+  const M = await newCtx("10.30.0.7");
+  await staffSignIn(M.page, "manager@cafe92.test", "Manager-Pass-2026");
+  await M.page.waitForURL(/\/staff$/, { timeout: 8000 }).catch(() => {});
+  await M.page.getByRole("link", { name: "Table QR codes" }).first().click();
+  await M.page.waitForURL(/\/staff\/tables/).catch(() => {});
+  const img = M.page.getByRole("img", { name: "QR code for table T7" });
+  ok("QR image is shown for T7", await img.waitFor({ timeout: 8000 }).then(() => true, () => false));
+  ok("QR points at the table link", await visible(M.page, "/t/tabletoken7"));
+  ok("QR is a real image", (await img.getAttribute("src")).startsWith("data:image/png;base64,"));
+  await submit(M.page, "Sign out");
+  await M.page.waitForURL(/\/staff\/login/).catch(() => {});
+  await M.page.goto(`${BASE}/staff/waiter`);
+  ok("after sign-out the dashboard is closed again", M.page.url().endsWith("/staff/login"), M.page.url());
 });
 
 console.log("\nBrowser health");

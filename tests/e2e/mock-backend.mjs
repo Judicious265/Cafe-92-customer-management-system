@@ -3,7 +3,7 @@ import http from "node:http";
 import { randomUUID } from "node:crypto";
 
 const T = { customers: [], customer_sessions: [], phone_otps: [], orders: [],
-  menu_categories: [], menu_items_public: [], menu_item_customisations: [], delivery_zones_public: [], tables: [] };
+  menu_categories: [], menu_items_public: [], menu_item_customisations: [], delivery_zones_public: [], tables: [], table_sessions: [], employees: [], order_status_history: [] };
 
 // Seed data for the ordering flows. Real validation lives in SQL (place_order) and is tested by `npm run db:check`;
 // this stand-in only mirrors enough of it to exercise the web app end to end.
@@ -24,7 +24,27 @@ const egg = opt(rice.id, "Extras", "Egg", 300, true);
 T.menu_item_customisations.push(large, medium, egg);
 const zone = { id: id(), name: "Area 47", fee: 2000 };
 T.delivery_zones_public.push(zone);
-T.tables.push({ id: id(), label: "T7", qr_token: "tabletoken7", is_active: true });
+T.tables.push({ id: id(), label: "T7", seats: 4, qr_token: "tabletoken7", is_active: true, assigned_waiter_id: null });
+
+// --- Staff stand-in: Supabase Auth (password login) and the staff RPCs ---------------------
+const USERS = [
+  { id: id(), email: "waiter@cafe92.test", password: "Waiter-Pass-2026", name: "Wanda Waiter", role: "waiter" },
+  { id: id(), email: "manager@cafe92.test", password: "Manager-Pass-2026", name: "Mike Manager", role: "manager" },
+  { id: id(), email: "finance@cafe92.test", password: "Finance-Pass-2026", name: "Fiona Finance", role: "finance" },
+];
+for (const u of USERS) T.employees.push({ id: u.id, full_name: u.name, role: u.role, is_active: true });
+const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+const tokenFor = (u) => `${b64({ alg: "HS256", typ: "JWT" })}.${b64({ sub: u.id, role: "authenticated", aud: "authenticated", email: u.email, exp: Math.floor(Date.now() / 1000) + 3600 })}.mocksig`;
+const userFromAuth = (req) => {
+  const t = (req.headers.authorization ?? "").replace(/^Bearer /, "");
+  try { const sub = JSON.parse(Buffer.from(t.split(".")[1], "base64url").toString()).sub; return USERS.find((u) => u.id === sub) ?? null; } catch { return null; }
+};
+const authUser = (u) => ({ id: u.id, aud: "authenticated", role: "authenticated", email: u.email, app_metadata: {}, user_metadata: {}, created_at: new Date().toISOString() });
+const ALLOWED = {
+  waiter: ["pending>received", "received>confirmed", "ready>served", "pending>cancelled", "received>cancelled"],
+  manager: ["pending>received", "received>confirmed", "confirmed>preparing", "preparing>ready", "ready>served", "pending>cancelled", "received>cancelled", "confirmed>cancelled", "preparing>cancelled"],
+};
+const ACTIVE = ["pending", "received", "confirmed", "preparing", "ready"];
 let orderSeq = 1000; // keeps clear of order numbers seeded by other tests
 const limits = new Map();
 const sms = [];
@@ -52,6 +72,7 @@ function applyFilters(rows, params) {
         case "lt": return v !== null && v !== undefined && String(v) < arg;
         case "gte": return String(v) >= arg;
         case "lte": return String(v) <= arg;
+        case "in": return arg.replace(/^\(|\)$/g, "").split(",").includes(String(v));
         default: throw new Error(`mock: unsupported operator ${op} on ${key}`);
       }
     });
@@ -87,6 +108,52 @@ http.createServer(async (req, res) => {
     const o = JSON.parse(bodyText);
     T.orders.push({ id: randomUUID(), created_at: new Date().toISOString(), ...o });
     return json(res, 200, {});
+  }
+
+  // --- Supabase Auth stand-in -----------------------------------------------------
+  if (path === "/auth/v1/token" && req.method === "POST") {
+    const body = JSON.parse(bodyText || "{}");
+    const grant = url.searchParams.get("grant_type");
+    const u = grant === "refresh_token" ? USERS.find((x) => "r-" + x.id === body.refresh_token)
+      : USERS.find((x) => x.email === body.email && x.password === body.password);
+    if (!u) return json(res, 400, { code: 400, error_code: "invalid_credentials", msg: "Invalid login credentials" });
+    return json(res, 200, { access_token: tokenFor(u), token_type: "bearer", expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, refresh_token: "r-" + u.id, user: authUser(u) });
+  }
+  if (path === "/auth/v1/user") {
+    const u = userFromAuth(req);
+    return u ? json(res, 200, authUser(u)) : json(res, 401, { code: 401, error_code: "bad_jwt", msg: "invalid JWT" });
+  }
+  if (path === "/auth/v1/logout") return json(res, 204, undefined);
+  if (path === "/__order/status" && req.method === "POST") { // simulates the kitchen (Phase 8)
+    const { order_number, status } = JSON.parse(bodyText);
+    const o = T.orders.find((x) => x.order_number === order_number); o.status = status;
+    return json(res, 200, {});
+  }
+
+  // --- Staff RPCs -----------------------------------------------------------------
+  if (path === "/rest/v1/rpc/current_role_code") {
+    const u = userFromAuth(req);
+    return json(res, 200, u ? u.role : null);
+  }
+  if (path === "/rest/v1/rpc/advance_order") {
+    const { p_order, p_to, p_note } = JSON.parse(bodyText);
+    const u = userFromAuth(req);
+    const fail = (m) => json(res, 400, { code: "P0001", message: m });
+    if (!u) return fail("C92: Please sign in again.");
+    const o = T.orders.find((x) => x.id === p_order);
+    if (!o) return fail("C92: Order not found.");
+    if (!(ALLOWED[u.role] ?? []).includes(`${o.status}>${p_to}`)) return fail(`C92: This order is now "${o.status}". You cannot change it to "${p_to}".`);
+    if (p_to === "cancelled" && !(p_note ?? "").trim()) return fail("C92: Please give a reason for cancelling.");
+    T.order_status_history.push({ order_id: o.id, from_status: o.status, to_status: p_to, changed_by: u.id, note: p_note });
+    o.status = p_to;
+    if (u.role === "waiter" && !o.assigned_waiter_id) o.assigned_waiter_id = u.id;
+    return json(res, 200, p_to);
+  }
+  if (path === "/rest/v1/rpc/close_table_session") {
+    const { p_session } = JSON.parse(bodyText);
+    if (T.orders.some((o) => o.table_session_id === p_session && ACTIVE.includes(o.status))) return json(res, 400, { code: "P0001", message: "C92: This table still has orders in progress." });
+    const sess = T.table_sessions.find((x) => x.id === p_session); if (sess) sess.closed_at = new Date().toISOString();
+    return json(res, 200, null);
   }
 
   // --- RPC ------------------------------------------------------------------------
@@ -125,7 +192,7 @@ http.createServer(async (req, res) => {
         customisations: opts.map((o) => ({ group: o.group_name, option: o.option_name, price_delta: o.price_delta })) });
     }
     if (alcohol && !p.age_confirmed) return fail("C92: Please confirm you are 18 or older to order alcohol.");
-    let fee = 0, table_id = null, delivery_zone_id = null;
+    let fee = 0, table_id = null, delivery_zone_id = null, table_session_id = null;
     if (p.type === "delivery") {
       const z = T.delivery_zones_public.find((x) => x.id === p.delivery_zone_id);
       if (!z) return fail("C92: Please choose a delivery area in Lilongwe.");
@@ -134,12 +201,15 @@ http.createServer(async (req, res) => {
       const t = T.tables.find((x) => x.qr_token === p.table_token);
       if (!t) return fail("C92: This table code is not valid. Please scan the QR code again.");
       table_id = t.id;
+      let sess = T.table_sessions.find((x) => x.table_id === t.id && !x.closed_at);
+      if (!sess) { sess = { id: id(), table_id: t.id, opened_at: new Date().toISOString(), closed_at: null }; T.table_sessions.push(sess); }
+      table_session_id = sess.id;
     }
     const order = { id: id(), order_number: `C92-20261203-${String(++orderSeq).padStart(4, "0")}`, idempotency_key: p.idempotency_key,
       customer_id: customer.id, type: p.type, status: "pending", subtotal, delivery_fee: fee, total: subtotal + fee,
       payment_method: p.payment_method, payment_status: "pending", delivery_address: p.delivery_address ?? null,
       delivery_phone: p.delivery_phone ?? null, special_instructions: p.special_instructions, age_confirmed: alcohol && p.age_confirmed,
-      table_id, delivery_zone_id, order_items, created_at: new Date().toISOString() };
+      table_id, table_session_id, delivery_zone_id, assigned_waiter_id: null, customer_nickname: customer.nickname, order_items, created_at: new Date().toISOString() };
     T.orders.push(order);
     return json(res, 200, { order_id: order.id, order_number: order.order_number, total: order.total, replayed: false });
   }
@@ -168,7 +238,7 @@ http.createServer(async (req, res) => {
   if (req.method === "GET") {
     let list = applyFilters(rows, url.searchParams);
     if ((url.searchParams.get("select") ?? "").includes("order_items(")) {
-      list = list.map((o) => ({ ...o, order_items: o.order_items ?? [] }));
+      list = list.map((o) => ({ ...o, order_items: (o.order_items ?? []).map((i) => ({ customisations: [], notes: null, ...i })) }));
     }
     if ((url.searchParams.get("select") ?? "").includes("tables(")) {
       list = list.map((o) => ({ ...o,

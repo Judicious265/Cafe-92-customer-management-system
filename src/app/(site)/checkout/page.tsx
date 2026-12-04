@@ -5,12 +5,14 @@ import { CheckoutForm } from "@/components/checkout/checkout-form";
 import { getCurrentCustomer } from "@/lib/auth/session";
 import { getMenu, getSiteSettings } from "@/lib/data/public";
 import { getDeliveryZones, getTableByToken } from "@/lib/data/orders";
+import { getTableContext } from "@/lib/table-context";
 
 export const metadata: Metadata = { title: "Checkout", robots: { index: false, follow: false } };
 
 async function CheckoutContent({ searchParams }: { searchParams: Promise<{ table?: string }> }) {
-  const [me, sp] = await Promise.all([getCurrentCustomer(), searchParams]);
-  const tokenParam = typeof sp.table === "string" ? sp.table : "";
+  const [me, sp, scanned] = await Promise.all([getCurrentCustomer(), searchParams, getTableContext()]);
+  // A table link in the address wins; otherwise use the table remembered from the QR scan.
+  const tokenParam = typeof sp.table === "string" && sp.table ? sp.table : (scanned?.token ?? "");
   if (!me) redirect(`/login?next=${encodeURIComponent("/checkout")}`);
 
   const table = tokenParam ? await getTableByToken(tokenParam) : null;

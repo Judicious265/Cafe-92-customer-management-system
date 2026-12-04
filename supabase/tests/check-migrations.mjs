@@ -228,12 +228,12 @@ await test("RLS is enabled on every table in public", async () => {
   assert(rows.length === 0, `RLS missing on: ${rows.map((r) => r.relname).join(", ")}`);
 });
 
-await test("staff permission model: waiter can read orders, cannot touch finance", async () => {
+await test("staff permission model: waiter can query orders, cannot touch finance", async () => {
   const { rows: [role] } = await db.query(`select id from roles where code = 'waiter'`);
   const { rows: [u] } = await db.query(`insert into auth.users default values returning id`);
   await db.query(`insert into employees (id, full_name, role_id) values ($1, 'W', $2)`, [u.id, role.id]);
   await asRole("authenticated", async () => {
-    assert((await db.query(`select count(*)::int as n from orders`)).rows[0].n > 0, "waiter cannot read orders");
+    await db.query(`select count(*) from orders`); // allowed (waiters see only dine-in orders: tested in Phase 7 below)
     assert((await db.query(`select count(*)::int as n from payments`)).rows[0].n === 0, "waiter can read payments");
   }, u.id);
 });
@@ -359,6 +359,136 @@ await test("delivery_zones_public shows current fee only", async () => {
   });
 });
 
+
+
+// --- Phase 7: staff order handling ------------------------------------------------------
+console.log("Staff order handling");
+const roleId = async (code) => (await db.query(`select id from roles where code = $1`, [code])).rows[0].id;
+const mkStaff = async (code, name) => {
+  const u = (await db.query(`insert into auth.users default values returning id`)).rows[0];
+  await db.query(`insert into employees (id, full_name, role_id) values ($1,$2,$3)`, [u.id, name, await roleId(code)]);
+  return u.id;
+};
+const w1 = await mkStaff("waiter", "Waiter One");
+const w2 = await mkStaff("waiter", "Waiter Two");
+const mgr = await mkStaff("manager", "Manager");
+const fin = await mkStaff("finance", "Finance");
+const adminUser = await mkStaff("admin", "Admin");
+const t7a = await p6q(`insert into tables (label) values ('P7-A') returning id, qr_token`);
+const dine = (token = t7a.qr_token, qty = 1) => place({ customer_id: buyer.id, idempotency_key: `p7-${++keyN}-abcdefgh`, type: "dine_in",
+  payment_method: "cash", table_token: token, items: [{ menu_item_id: rice.id, quantity: qty }] });
+const adv = (id, to, note = null) => db.query(`select advance_order($1, $2::order_status, $3) as s`, [id, to, note]);
+const asStaff = (uid, fn) => asRole("authenticated", fn, uid);
+const statusOf = async (id) => (await db.query(`select status from orders where id = $1`, [id])).rows[0].status;
+
+await test("staff cannot update orders directly any more (payment tampering closed)", async () => {
+  const o = await dine();
+  await asStaff(w1, async () => {
+    const r = await db.query(`update orders set payment_status = 'verified' where id = $1 returning id`, [o.order_id]);
+    assert(r.rows.length === 0, "waiter changed an order directly");
+    const r2 = await db.query(`update order_items set status = 'served' where order_id = $1 returning id`, [o.order_id]);
+    assert(r2.rows.length === 0, "waiter changed order items directly");
+  });
+});
+await test("waiter accepts (claims), confirms and serves a dine-in order; history records who and when", async () => {
+  const o = await dine();
+  await asStaff(w1, async () => {
+    await adv(o.order_id, "received");
+    await adv(o.order_id, "confirmed");
+  });
+  const row = (await db.query(`select assigned_waiter_id, status from orders where id = $1`, [o.order_id])).rows[0];
+  assert(row.assigned_waiter_id === w1 && row.status === "confirmed", "order not claimed by the accepting waiter");
+  await db.exec(`update orders set status = 'preparing' where id = '${o.order_id}'`);
+  await db.exec(`update orders set status = 'ready' where id = '${o.order_id}'`);
+  await asStaff(w1, () => adv(o.order_id, "served"));
+  const h = (await db.query(`select to_status, changed_by from order_status_history where order_id = $1 order by id`, [o.order_id])).rows;
+  assert(h.map((x) => x.to_status).join() === "pending,received,confirmed,preparing,ready,served", "history: " + h.map((x) => x.to_status));
+  assert(h[1].changed_by === w1 && h[5].changed_by === w1, "changed_by not recorded");
+});
+await test("another waiter cannot see or touch an order claimed by someone else", async () => {
+  const o = await dine();
+  await asStaff(w1, () => adv(o.order_id, "received"));
+  await asStaff(w2, async () => {
+    assert((await db.query(`select count(*)::int n from orders where id = $1`, [o.order_id])).rows[0].n === 0, "second waiter can see it");
+    assert((await db.query(`select count(*)::int n from order_items where order_id = $1`, [o.order_id])).rows[0].n === 0, "items leaked to second waiter");
+    await expectError(adv(o.order_id, "confirmed"), /not found|another waiter/, "second waiter advance");
+  });
+});
+await test("waiters never see delivery orders", async () => {
+  const d = await place(base());
+  await asStaff(w1, async () => {
+    assert((await db.query(`select count(*)::int n from orders where id = $1`, [d.order_id])).rows[0].n === 0, "waiter sees a delivery order");
+  });
+});
+await test("steps are enforced: no skipping, no serving before ready, no finishing", async () => {
+  const o = await dine();
+  await asStaff(w1, async () => {
+    await expectError(adv(o.order_id, "served"), /cannot change/, "pending->served");
+    await expectError(adv(o.order_id, "preparing"), /cannot change/, "pending->preparing");
+    await expectError(adv(o.order_id, "completed"), /cannot change/, "pending->completed");
+  });
+  assert((await statusOf(o.order_id)) === "pending", "status changed despite refusals");
+});
+await test("cancelling needs a reason; waiters cannot cancel once the kitchen has it", async () => {
+  const o = await dine();
+  await asStaff(w1, async () => {
+    await expectError(adv(o.order_id, "cancelled"), /reason/, "no reason");
+    await adv(o.order_id, "cancelled", "Customer left");
+  });
+  const h = (await db.query(`select note from order_status_history where order_id = $1 and to_status = 'cancelled'`, [o.order_id])).rows[0];
+  assert(h.note === "Customer left", "reason not recorded");
+  const o2 = await dine();
+  await asStaff(w1, async () => { await adv(o2.order_id, "received"); await adv(o2.order_id, "confirmed"); });
+  await asStaff(w1, () => expectError(adv(o2.order_id, "cancelled", "x"), /cannot change/, "waiter cancel after confirm"));
+  await asStaff(mgr, async () => { await adv(o2.order_id, "cancelled", "Manager approved"); });
+  assert((await statusOf(o2.order_id)) === "cancelled", "manager could not cancel");
+});
+await test("finance, admin, anon and signed-out callers cannot advance orders", async () => {
+  const o = await dine();
+  await asStaff(fin, () => expectError(adv(o.order_id, "received"), /cannot change/, "finance"));
+  await asStaff(adminUser, () => expectError(adv(o.order_id, "received"), /cannot change/, "admin"));
+  await asRole("anon", () => expectError(adv(o.order_id, "received"), /permission denied/, "anon"));
+  await asRole("authenticated", () => expectError(adv(o.order_id, "received"), /sign in/, "no user"));
+});
+await test("new orders notify the table's waiter or all waiters; delivery goes to supervisors", async () => {
+  const t7b = await p6q(`insert into tables (label, assigned_waiter_id) values ('P7-B', $1) returning qr_token`, [w2]);
+  const o = await dine(t7b.qr_token);
+  const n = (await db.query(`select * from notifications where order_id = $1`, [o.order_id])).rows;
+  assert(n.length === 1 && n[0].kind === "new_order" && n[0].target_employee_id === w2, "assigned waiter not notified");
+  assert(n[0].payload.table === "P7-B" && n[0].payload.items.length === 1 && n[0].payload.customer === "p6buyer", "payload incomplete");
+  const o2 = await dine();
+  const n2 = (await db.query(`select * from notifications where order_id = $1`, [o2.order_id])).rows[0];
+  assert(n2.target_employee_id === null && n2.target_role_id === (await roleId("waiter")), "unassigned order should notify the waiter role");
+  const d = await place(base());
+  const n3 = (await db.query(`select * from notifications where order_id = $1`, [d.order_id])).rows[0];
+  assert(n3.target_role_id === (await roleId("supervisor")), "delivery should notify supervisors");
+  const o3 = await dine(t7b.qr_token);
+  assert((await p6q(`select assigned_waiter_id a from orders where id = $1`, [o3.order_id])).a === w2, "table's waiter not assigned to the order");
+});
+await test("a table session is shared by that table's orders; stale sessions rotate; closing needs finished orders", async () => {
+  const t = await p6q(`insert into tables (label) values ('P7-C') returning qr_token, id`);
+  const a = await dine(t.qr_token); const b = await dine(t.qr_token);
+  const sa = (await p6q(`select table_session_id s from orders where id = $1`, [a.order_id])).s;
+  const sb = (await p6q(`select table_session_id s from orders where id = $1`, [b.order_id])).s;
+  assert(sa === sb, "same table, different sessions");
+  await asStaff(w1, () => expectError(db.query(`select close_table_session($1)`, [sa]), /in progress/, "close with active orders"));
+  await asStaff(w1, async () => { await adv(a.order_id, "cancelled", "test"); await adv(b.order_id, "cancelled", "test"); });
+  await asStaff(w1, () => db.query(`select close_table_session($1)`, [sa]));
+  assert((await p6q(`select closed_at from table_sessions where id = $1`, [sa])).closed_at !== null, "session not closed");
+  const c = await dine(t.qr_token);
+  assert((await p6q(`select table_session_id s from orders where id = $1`, [c.order_id])).s !== sa, "order joined a closed session");
+  const sc = (await p6q(`select table_session_id s from orders where id = $1`, [c.order_id])).s;
+  await db.exec(`update table_sessions set opened_at = now() - interval '13 hours' where id = '${sc}'`);
+  const d = await dine(t.qr_token);
+  const sd = (await p6q(`select table_session_id s from orders where id = $1`, [d.order_id])).s;
+  assert(sd !== sc, "stale session reused");
+  assert((await p6q(`select closed_at from table_sessions where id = $1`, [sc])).closed_at !== null, "stale session left open");
+});
+await test("role_order_transitions is not readable through the API", async () => {
+  await asStaff(w1, async () => {
+    assert((await db.query(`select count(*)::int n from role_order_transitions`)).rows[0].n === 0, "transition rules exposed");
+  });
+});
 
 // --- Sample seed ------------------------------------------------------------------------
 console.log("Sample seed");

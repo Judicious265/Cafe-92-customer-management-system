@@ -1,0 +1,22 @@
+import Link from "next/link";
+import { Button } from "@/components/ui/button";
+import { staffLogoutAction } from "@/lib/staff/actions";
+import { ROLE_LABELS, TABLE_ADMIN_ROLES, WAITER_ROLES, type Staff } from "@/lib/staff/session";
+
+export function StaffHeader({ staff }: { staff: Staff }) {
+  return (
+    <header className="border-b border-border bg-surface">
+      <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3 sm:px-6">
+        <Link href="/staff" className="font-display text-xl font-semibold">Cafe 92 · Staff</Link>
+        <nav aria-label="Staff" className="flex flex-wrap gap-4 text-sm">
+          {WAITER_ROLES.includes(staff.role) && <Link href="/staff/waiter" className="underline-offset-4 hover:underline">Dine-in orders</Link>}
+          {TABLE_ADMIN_ROLES.includes(staff.role) && <Link href="/staff/tables" className="underline-offset-4 hover:underline">Table QR codes</Link>}
+        </nav>
+        <div className="ml-auto flex items-center gap-3 text-sm">
+          <span>{staff.name} · <span className="text-muted-foreground">{ROLE_LABELS[staff.role]}</span></span>
+          <form action={staffLogoutAction}><Button type="submit" size="sm" variant="outline">Sign out</Button></form>
+        </div>
+      </div>
+    </header>
+  );
+}
