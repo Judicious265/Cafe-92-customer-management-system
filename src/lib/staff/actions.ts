@@ -67,3 +67,40 @@ export async function closeSessionAction(_prev: StaffFormState, fd: FormData): P
   revalidatePath("/staff/waiter");
   return { ok: true };
 }
+
+const STATIONS = new Set(["kitchen", "bar"]);
+
+/** Start preparing, mark ready, or take back a "ready" for one station of an order. */
+export async function setStationAction(_prev: StaffFormState, fd: FormData): Promise<StaffFormState> {
+  const orderId = String(fd.get("orderId") ?? "");
+  const station = String(fd.get("station") ?? "");
+  const to = String(fd.get("to") ?? "");
+  if (!UUID.test(orderId) || !STATIONS.has(station) || (to !== "preparing" && to !== "ready")) return { error: "That action is not valid." };
+  if (!(await getStaff())) return { error: "Your session has ended. Please sign in again." };
+  const sb = await createClient();
+  const { error } = await sb.rpc("set_station_state", { p_order: orderId, p_station: station, p_to: to });
+  if (error) {
+    if (!error.message?.startsWith("C92: ")) console.error("set_station_state failed:", error.message);
+    return { error: friendlyOrderError(error.message) };
+  }
+  revalidatePath(`/staff/${station}`);
+  return { ok: true };
+}
+
+/** "We have run out" / "back in stock". Customers see the change on their next page load. */
+export async function setAvailabilityAction(_prev: StaffFormState, fd: FormData): Promise<StaffFormState> {
+  const itemId = String(fd.get("itemId") ?? "");
+  const available = String(fd.get("available") ?? "");
+  if (!UUID.test(itemId) || (available !== "true" && available !== "false")) return { error: "That action is not valid." };
+  if (!(await getStaff())) return { error: "Your session has ended. Please sign in again." };
+  const sb = await createClient();
+  const { error } = await sb.rpc("set_item_availability", { p_item: itemId, p_available: available === "true" });
+  if (error) {
+    if (!error.message?.startsWith("C92: ")) console.error("set_item_availability failed:", error.message);
+    return { error: friendlyOrderError(error.message) };
+  }
+  revalidatePath("/staff/kitchen");
+  revalidatePath("/staff/bar");
+  revalidatePath("/menu");
+  return { ok: true };
+}

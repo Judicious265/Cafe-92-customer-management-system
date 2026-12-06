@@ -31,6 +31,8 @@ const USERS = [
   { id: id(), email: "waiter@cafe92.test", password: "Waiter-Pass-2026", name: "Wanda Waiter", role: "waiter" },
   { id: id(), email: "manager@cafe92.test", password: "Manager-Pass-2026", name: "Mike Manager", role: "manager" },
   { id: id(), email: "finance@cafe92.test", password: "Finance-Pass-2026", name: "Fiona Finance", role: "finance" },
+  { id: id(), email: "cook@cafe92.test", password: "Cook-Pass-2026", name: "Chef Chikondi", role: "kitchen" },
+  { id: id(), email: "barman@cafe92.test", password: "Barman-Pass-2026", name: "Baraka Barman", role: "bartender" },
 ];
 for (const u of USERS) T.employees.push({ id: u.id, full_name: u.name, role: u.role, is_active: true });
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
@@ -146,8 +148,53 @@ http.createServer(async (req, res) => {
     if (p_to === "cancelled" && !(p_note ?? "").trim()) return fail("C92: Please give a reason for cancelling.");
     T.order_status_history.push({ order_id: o.id, from_status: o.status, to_status: p_to, changed_by: u.id, note: p_note });
     o.status = p_to;
+    if (p_to === "served") for (const i of o.order_items ?? []) i.status = "served";
     if (u.role === "waiter" && !o.assigned_waiter_id) o.assigned_waiter_id = u.id;
     return json(res, 200, p_to);
+  }
+  if (path === "/rest/v1/rpc/station_tickets") {
+    const u = userFromAuth(req);
+    const { p_station } = JSON.parse(bodyText || "{}");
+    const fail = (m) => json(res, 400, { code: "P0001", message: m });
+    const station = u?.role === "kitchen" ? "kitchen" : u?.role === "bartender" ? "bar" : p_station;
+    if (!u || !["kitchen", "bartender", "supervisor", "manager"].includes(u.role) || !station) return fail("C92: You cannot open this board.");
+    const stateOf = (items) => items.length === 0 ? null : items.every((i) => i.status === "ready") ? "ready" : items.some((i) => ["preparing", "ready"].includes(i.status)) ? "preparing" : "pending";
+    const out = T.orders.filter((o) => ["confirmed", "preparing", "ready"].includes(o.status) && o.order_items?.some((i) => i.station === station && i.status !== "cancelled"))
+      .map((o) => {
+        const mine = o.order_items.filter((i) => i.station === station && i.status !== "cancelled");
+        const other = o.order_items.filter((i) => i.station !== station && i.status !== "cancelled");
+        return { order_id: o.id, order_number: o.order_number, type: o.type, table: T.tables.find((t) => t.id === o.table_id)?.label ?? null, status: o.status,
+          created_at: o.created_at, special_instructions: o.special_instructions ?? null, age_confirmed: !!o.age_confirmed,
+          station_state: stateOf(mine), other_station_state: stateOf(other),
+          items: mine.map((i) => ({ id: i.id, name: i.item_name, quantity: i.quantity, customisations: i.customisations ?? [], notes: i.notes ?? null, prep_notes: null, status: i.status })) };
+      });
+    return json(res, 200, out);
+  }
+  if (path === "/rest/v1/rpc/set_station_state") {
+    const { p_order, p_station, p_to } = JSON.parse(bodyText);
+    const u = userFromAuth(req);
+    const fail = (m) => json(res, 400, { code: "P0001", message: m });
+    const okRole = u && ((p_station === "kitchen" && ["kitchen", "supervisor", "manager"].includes(u.role)) || (p_station === "bar" && ["bartender", "supervisor", "manager"].includes(u.role)));
+    if (!okRole) return fail("C92: You cannot update this station.");
+    const o = T.orders.find((x) => x.id === p_order);
+    if (!o) return fail("C92: Order not found.");
+    if (!["confirmed", "preparing"].includes(o.status)) return fail(`C92: This order is now "${o.status}" and can no longer be changed here.`);
+    const mine = o.order_items.filter((i) => i.station === p_station && i.status !== "cancelled");
+    if (p_to === "preparing") for (const i of mine) { if (["pending", "ready"].includes(i.status)) i.status = "preparing"; }
+    else for (const i of mine) { if (["pending", "preparing"].includes(i.status)) i.status = "ready"; }
+    if (o.status === "confirmed") { T.order_status_history.push({ order_id: o.id, from_status: "confirmed", to_status: "preparing", changed_by: u.id }); o.status = "preparing"; }
+    if (o.order_items.every((i) => ["ready", "cancelled"].includes(i.status)) && o.status === "preparing") { T.order_status_history.push({ order_id: o.id, from_status: "preparing", to_status: "ready", changed_by: u.id }); o.status = "ready"; }
+    return json(res, 200, null);
+  }
+  if (path === "/rest/v1/rpc/set_item_availability") {
+    const { p_item, p_available } = JSON.parse(bodyText);
+    const u = userFromAuth(req);
+    const it = T.menu_items_public.find((x) => x.id === p_item);
+    const st = it && T.menu_categories.find((c) => c.id === it.category_id)?.station;
+    const ok = u && (["manager", "supervisor", "admin"].includes(u.role) || (u.role === "kitchen" && st === "kitchen") || (u.role === "bartender" && st === "bar"));
+    if (!ok) return json(res, 400, { code: "P0001", message: "C92: You cannot change this item." });
+    it.is_available = p_available;
+    return json(res, 200, null);
   }
   if (path === "/rest/v1/rpc/close_table_session") {
     const { p_session } = JSON.parse(bodyText);
@@ -188,7 +235,7 @@ http.createServer(async (req, res) => {
       if (opts.some((o) => !o)) return fail("C92: An option is no longer available.");
       const unit = it.price + opts.reduce((n, o) => n + o.price_delta, 0);
       subtotal += unit * l.quantity;
-      order_items.push({ id: id(), item_name: it.name, unit_price: unit, quantity: l.quantity, notes: l.notes,
+      order_items.push({ id: id(), menu_item_id: it.id, station: cat.station, status: "pending", item_name: it.name, unit_price: unit, quantity: l.quantity, notes: l.notes,
         customisations: opts.map((o) => ({ group: o.group_name, option: o.option_name, price_delta: o.price_delta })) });
     }
     if (alcohol && !p.age_confirmed) return fail("C92: Please confirm you are 18 or older to order alcohol.");

@@ -490,6 +490,135 @@ await test("role_order_transitions is not readable through the API", async () =>
   });
 });
 
+
+// --- Phase 8: kitchen and bar ---------------------------------------------------------------
+console.log("Kitchen and bar");
+const kit = await mkStaff("kitchen", "Cook");
+const bar = await mkStaff("bartender", "Barman");
+const tk = await p6q(`insert into tables (label) values ('P8-A') returning id, qr_token`);
+const mixed = async () => { // one kitchen line + one bar line (alcohol), confirmed by a waiter
+  const o = await place({ customer_id: buyer.id, idempotency_key: `p8-${++keyN}-abcdefgh`, type: "dine_in", payment_method: "cash",
+    table_token: tk.qr_token, age_confirmed: true, items: [{ menu_item_id: rice.id, quantity: 2 }, { menu_item_id: beer.id, quantity: 1 }] });
+  await asStaff(w1, async () => { await adv(o.order_id, "received"); await adv(o.order_id, "confirmed"); });
+  return o;
+};
+const tickets = async (uid, station = null) => {
+  let r; await asStaff(uid, async () => { r = (await db.query(`select station_tickets($1) as t`, [station])).rows[0].t; });
+  return r;
+};
+const setSt = (order, station, to) => db.query(`select set_station_state($1, $2::item_station, $3::item_status)`, [order, station, to]);
+
+await test("each station sees only its own items and no customer details", async () => {
+  const o = await mixed();
+  const k = (await tickets(kit)).find((t) => t.order_id === o.order_id);
+  const b = (await tickets(bar)).find((t) => t.order_id === o.order_id);
+  assert(k && b, "ticket missing");
+  assert(k.items.length === 1 && k.items[0].name === "P6 Rice" && k.items[0].quantity === 2, "kitchen sees wrong items");
+  assert(b.items.length === 1 && b.items[0].name === "P6 Lager" && b.age_confirmed === true, "bar ticket wrong");
+  assert(k.table === "P8-A" && k.other_station_state === "pending", "table or other-station state missing");
+  const keys = Object.keys(k).join();
+  assert(!/phone|address|payment|total|customer/.test(keys), "ticket leaks details: " + keys);
+});
+await test("unconfirmed orders are not on any board", async () => {
+  const o = await place({ customer_id: buyer.id, idempotency_key: `p8-${++keyN}-abcdefgh`, type: "dine_in", payment_method: "cash", table_token: tk.qr_token, items: [{ menu_item_id: rice.id, quantity: 1 }] });
+  assert(!(await tickets(kit)).some((t) => t.order_id === o.order_id), "pending order shown to kitchen");
+});
+await test("kitchen and bar cannot read orders, items or cost prices directly", async () => {
+  for (const uid of [kit, bar]) await asStaff(uid, async () => {
+    for (const t of ["orders", "order_items", "payments", "customers"]) {
+      assert((await db.query(`select count(*)::int n from ${t}`)).rows[0].n === 0, `${t} readable`);
+    }
+    assert((await db.query(`select count(*)::int n from menu_items`)).rows[0].n === 0, "cost prices readable");
+    assert((await db.query(`select count(*)::int n from menu_items_public`)).rows[0].n > 0, "public menu view should still work");
+  });
+});
+await test("stations work independently; the order is ready only when all stations are", async () => {
+  const o = await mixed();
+  const st = async () => (await db.query(`select status from orders where id = $1`, [o.order_id])).rows[0].status;
+  await asStaff(kit, () => setSt(o.order_id, "kitchen", "preparing"));
+  assert((await st()) === "preparing", "order should be preparing once cooking starts");
+  await asStaff(kit, () => setSt(o.order_id, "kitchen", "ready"));
+  assert((await st()) === "preparing", "order ready before the bar finished");
+  assert((await tickets(kit)).find((t) => t.order_id === o.order_id).station_state === "ready", "kitchen ticket should show ready");
+  assert((await tickets(bar)).find((t) => t.order_id === o.order_id).other_station_state === "ready", "bar should see the kitchen is done");
+  await asStaff(bar, () => setSt(o.order_id, "bar", "ready")); // drinks can go straight to ready
+  assert((await st()) === "ready", "order should be ready when both stations are");
+  const w = await db.query(`select kind, target_role_id from notifications where order_id = $1 and kind = 'ready_for_serving'`, [o.order_id]);
+  assert(w.rows.length === 1, "waiters not told the order is ready");
+  await asStaff(w1, () => adv(o.order_id, "served"));
+  const items = (await db.query(`select distinct status from order_items where order_id = $1`, [o.order_id])).rows.map((r) => r.status);
+  assert(items.join() === "served", "items not marked served: " + items);
+  assert(!(await tickets(kit)).some((t) => t.order_id === o.order_id), "served order still on the kitchen board");
+  const h = (await db.query(`select to_status from order_status_history where order_id = $1 order by id`, [o.order_id])).rows.map((r) => r.to_status).join();
+  assert(h === "pending,received,confirmed,preparing,ready,served", "history " + h);
+});
+await test("a mistaken 'ready' can be undone until the whole order is ready", async () => {
+  const o = await mixed();
+  await asStaff(kit, async () => { await setSt(o.order_id, "kitchen", "ready"); await setSt(o.order_id, "kitchen", "preparing"); });
+  assert((await tickets(kit)).find((t) => t.order_id === o.order_id).station_state === "preparing", "undo failed");
+  await asStaff(kit, () => setSt(o.order_id, "kitchen", "ready"));
+  await asStaff(bar, () => setSt(o.order_id, "bar", "ready"));
+  await asStaff(kit, () => expectError(setSt(o.order_id, "kitchen", "preparing"), /can no longer be changed/, "undo after ready"));
+});
+await test("stations cannot act on each other; other roles cannot act at all", async () => {
+  const o = await mixed();
+  await asStaff(kit, () => expectError(setSt(o.order_id, "bar", "ready"), /cannot update this station/, "kitchen on bar"));
+  await asStaff(bar, () => expectError(setSt(o.order_id, "kitchen", "ready"), /cannot update this station/, "bar on kitchen"));
+  await asStaff(w1, () => expectError(setSt(o.order_id, "kitchen", "ready"), /cannot update this station/, "waiter"));
+  await asStaff(fin, () => expectError(setSt(o.order_id, "kitchen", "ready"), /cannot update this station/, "finance"));
+  await asRole("anon", () => expectError(setSt(o.order_id, "kitchen", "ready"), /permission denied/, "anon"));
+  await asStaff(kit, () => expectError(setSt(o.order_id, "kitchen", "cancelled"), /not valid/, "kitchen cancelling"));
+  await asStaff(w1, () => expectError(db.query(`select station_tickets()`), /cannot open this board/, "waiter board"));
+  await asStaff(mgr, async () => {
+    assert(Array.isArray((await db.query(`select station_tickets('bar') t`)).rows[0].t), "manager cannot see a board");
+    await setSt(o.order_id, "bar", "preparing");
+  });
+});
+await test("steps repeat safely: no double start, no double ready, no changes after cancellation", async () => {
+  const o = await mixed();
+  await asStaff(kit, async () => {
+    await setSt(o.order_id, "kitchen", "preparing");
+    await expectError(setSt(o.order_id, "kitchen", "preparing"), /Already being prepared/, "double start");
+    await setSt(o.order_id, "kitchen", "ready");
+    await expectError(setSt(o.order_id, "kitchen", "ready"), /Already marked ready/, "double ready");
+  });
+  await asStaff(mgr, () => adv(o.order_id, "cancelled", "Test cancel"));
+  await asStaff(bar, () => expectError(setSt(o.order_id, "bar", "ready"), /can no longer be changed/, "after cancel"));
+  const items = (await db.query(`select distinct status from order_items where order_id = $1`, [o.order_id])).rows.map((r) => r.status);
+  assert(items.join() === "cancelled", "items not cancelled: " + items);
+});
+await test("kitchen and bar are notified when an order is confirmed, only for their own items", async () => {
+  const o = await mixed();
+  const n = (await db.query(`select kind, r.code, payload from notifications n join roles r on r.id = n.target_role_id where n.order_id = $1 and n.kind in ('kitchen_order','bar_order')`, [o.order_id])).rows;
+  assert(n.length === 2 && n.some((x) => x.kind === "kitchen_order" && x.code === "kitchen") && n.some((x) => x.kind === "bar_order" && x.code === "bartender"), "notifications: " + JSON.stringify(n));
+  const food = await place({ customer_id: buyer.id, idempotency_key: `p8-${++keyN}-abcdefgh`, type: "dine_in", payment_method: "cash", table_token: tk.qr_token, items: [{ menu_item_id: rice.id, quantity: 1 }] });
+  await asStaff(w1, async () => { await adv(food.order_id, "received"); await adv(food.order_id, "confirmed"); });
+  const kinds = (await db.query(`select kind from notifications where order_id = $1 and kind in ('kitchen_order','bar_order')`, [food.order_id])).rows.map((r) => r.kind);
+  assert(kinds.join() === "kitchen_order", "food-only order should not alert the bar: " + kinds);
+});
+await test("running out: station staff switch their own items off and on; it is audited", async () => {
+  const flip = (uid, item, v) => asStaff(uid, () => db.query(`select set_item_availability($1, $2)`, [item, v]));
+  await flip(kit, rice.id, false);
+  assert((await p6q(`select is_available a from menu_items_public where id = $1`, [rice.id])).a === false, "item still available");
+  await expectError(place(base({ items: [{ menu_item_id: rice.id, quantity: 1 }] })), /unavailable/, "ordering an item that ran out");
+  await flip(kit, rice.id, true);
+  await place(base({ items: [{ menu_item_id: rice.id, quantity: 1 }] }));
+  await asStaff(kit, () => expectError(db.query(`select set_item_availability($1, false)`, [beer.id]), /cannot change this item/, "kitchen on a drink"));
+  await asStaff(bar, () => expectError(db.query(`select set_item_availability($1, false)`, [rice.id]), /cannot change this item/, "bar on food"));
+  await asStaff(w1, () => expectError(db.query(`select set_item_availability($1, false)`, [rice.id]), /cannot change this item/, "waiter"));
+  await flip(mgr, beer.id, false); await flip(mgr, beer.id, true);
+  const a = (await db.query(`select count(*)::int n from audit_logs where action = 'menu_item.availability'`)).rows[0].n;
+  assert(a === 4, "audit rows: " + a);
+});
+await test("waiters still see their own orders' items with station progress", async () => {
+  const o = await mixed();
+  await asStaff(kit, () => setSt(o.order_id, "kitchen", "ready"));
+  await asStaff(w1, async () => {
+    const r = (await db.query(`select station, status from order_items where order_id = $1 order by station`, [o.order_id])).rows;
+    assert(r.length === 2 && r[0].station === "kitchen" && r[0].status === "ready" && r[1].status === "pending", JSON.stringify(r));
+  });
+});
+
 // --- Sample seed ------------------------------------------------------------------------
 console.log("Sample seed");
 await test("seed.sql runs, is repeatable, and the sample menu is orderable", async () => {

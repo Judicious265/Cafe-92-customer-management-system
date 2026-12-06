@@ -16,7 +16,7 @@ type Order = {
   id: string; order_number: string; status: OrderStatus; customer_nickname: string; total: number | string;
   payment_method: PaymentMethod; payment_status: string; special_instructions: string | null; created_at: string;
   assigned_waiter_id: string | null; table_session_id: string | null; tables: { label: string } | null;
-  order_items: { id: string; item_name: string; quantity: number; customisations: Custom[]; notes: string | null }[];
+  order_items: { id: string; item_name: string; quantity: number; customisations: Custom[]; notes: string | null; station: "kitchen" | "bar"; status: string }[];
 };
 
 const COLUMNS: { title: string; hint: string; statuses: OrderStatus[] }[] = [
@@ -43,7 +43,7 @@ export default async function WaiterPage() {
 
   const [ordersRes, tablesRes, sessionsRes] = await Promise.all([
     sb.from("orders")
-      .select("id, order_number, status, customer_nickname, total, payment_method, payment_status, special_instructions, created_at, assigned_waiter_id, table_session_id, tables(label), order_items(id, item_name, quantity, customisations, notes)")
+      .select("id, order_number, status, customer_nickname, total, payment_method, payment_status, special_instructions, created_at, assigned_waiter_id, table_session_id, tables(label), order_items(id, item_name, quantity, customisations, notes, station, status)")
       .eq("type", "dine_in")
       .in("status", ["pending", "received", "confirmed", "preparing", "ready", "served"])
       .order("created_at", { ascending: true }),
@@ -116,6 +116,15 @@ export default async function WaiterPage() {
                           </li>
                         ))}
                       </ul>
+                      {["confirmed", "preparing", "ready"].includes(o.status) && (
+                        <p className="mt-2 text-sm text-muted-foreground">
+                          {(["kitchen", "bar"] as const).filter((st) => o.order_items.some((i) => i.station === st)).map((st) => {
+                            const its = o.order_items.filter((i) => i.station === st);
+                            const state = its.every((i) => i.status === "ready") ? "ready" : its.some((i) => i.status !== "pending") ? "preparing" : "waiting";
+                            return `${st === "kitchen" ? "Kitchen" : "Bar"}: ${state}`;
+                          }).join(" · ")}
+                        </p>
+                      )}
                       {o.special_instructions && <p className="mt-2 rounded bg-muted px-2 py-1 text-sm">Note: {o.special_instructions}</p>}
                       <p className="mt-2 text-sm">
                         {formatMWK(o.total)} · {PAYMENT_LABELS[o.payment_method]} ·{" "}

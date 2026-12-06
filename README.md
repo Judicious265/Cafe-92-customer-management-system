@@ -14,6 +14,7 @@ Next.js (App Router) + TypeScript + Tailwind v4 + Supabase. Built phase by phase
    - `supabase/migrations/005_customer_auth.sql` (sessions, SMS codes, rate limiter, function lockdown)
    - `supabase/migrations/006_place_order.sql` (transactional `place_order()`, option groups, public delivery fees)
    - `supabase/migrations/007_staff_orders.sql` (staff order functions, table sessions, new-order notifications, closes a staff-update loophole)
+   - `supabase/migrations/008_kitchen_bar.sql` (station tickets, station progress, stock switch, tighter staff read access)
 4. Optional sample data: run `supabase/seed.sql` in the SQL editor (placeholder menu, prices, delivery areas and tables; edit them to the real Cafe 92 values before launch).
 5. `npm run dev`, then open http://localhost:3000 and http://localhost:3000/design
 
@@ -72,6 +73,16 @@ Pages: `/cart`, `/checkout`, `/order/[orderNumber]` (confirmation). The menu has
 - Staff change orders only through the database functions `advance_order()` and `close_table_session()`, which check the role, the allowed step, and record who did it in the append-only status history. **Migration 007 removes the direct-update permission that migration 001 gave staff**, which would have let any staff member edit payment status through the API.
 - New orders create a `notifications` row for the table's waiter (or all waiters; supervisors for delivery). The board polls every 8 seconds for now; instant push with sound is Phase 12.
 - Kitchen and bar progress (confirmed to preparing to ready) is Phase 8, so until then a confirmed order waits there; managers can move it for testing.
+
+## Kitchen and bar boards (Phase 8)
+
+`/staff/kitchen` (kitchen, supervisor, manager) and `/staff/bar` (bartender, supervisor, manager). Once a waiter confirms an order, each station gets a **ticket** with only its own items: quantity, options, the customer's note, the item's `prep_notes`, the order note, the table (or "Delivery"), and for the bar the 18+ confirmation. Columns: New, Preparing, Ready. Tickets show minutes waiting and are flagged at 10 minutes ("waiting") and 20 minutes ("LATE"), with text as well as colour.
+
+- Start preparing, mark ready (or "ready now" for quick drinks), and undo a mistaken ready. The order becomes **Preparing** when the first station starts and **Ready** only when every station is ready; waiters are notified (`ready_for_serving`). Each ticket shows what the other station is doing, and the waiter board shows "Kitchen: ready · Bar: waiting".
+- **Stock switch:** kitchen and bar can mark their own items out of stock or back in stock; the public menu reflects it at once and it is written to `audit_logs`.
+- **Privacy:** kitchen and bar can no longer read `orders`, `order_items`, payments, customers or the `menu_items` base table (which holds `cost_price`) through the API. They get tickets through `station_tickets()` only, so they never see customer names, phone numbers, addresses, prices or payment details.
+- Served or cancelled orders update their item statuses automatically and leave the boards.
+- Delivery orders also appear on the boards once confirmed, but accepting and confirming delivery orders (a supervisor job) is built in Phase 9. Instant push and sound for new tickets is Phase 12; the boards refresh every 5 seconds meanwhile.
 
 ## Testing
 

@@ -6,7 +6,7 @@
 --   2. Edit the three values below and run this script in the SQL editor.
 --
 -- Roles: waiter, kitchen, bartender, delivery, finance, supervisor, manager, admin
--- (Only waiter, supervisor, manager and admin have screens so far; the rest arrive in later phases.)
+-- (Screens so far: waiter, kitchen, bartender, supervisor, manager and admin. Delivery and finance arrive in later phases.)
 -- Run it again with a different role to change someone's role. To remove access, set is_active = false.
 
 insert into employees (id, full_name, role_id)

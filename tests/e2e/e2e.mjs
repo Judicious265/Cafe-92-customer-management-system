@@ -524,13 +524,14 @@ const staffSignIn = async (page, email, password) => {
   await submit(page, "Sign in");
 };
 const inCol = (page, col, number) => page.getByRole("region", { name: col }).locator(`[data-order="${number}"]`).waitFor({ timeout: 12000 }).then(() => true, () => false);
+const inColK = (page, col, number) => page.getByRole("region", { name: col }).locator(`[data-order="${number}"]`).waitFor({ timeout: 12000 }).then(() => true, () => false);
 const card = (page, number) => page.locator(`[data-order="${number}"]`);
 const act = async (page, number, name) => {
   const done = page.waitForResponse((r) => r.request().method() === "POST", { timeout: 15000 }).catch(() => null);
   await card(page, number).getByRole("button", { name }).click();
   await done; await sleep(1200);
 };
-let qrOrder, W;
+let qrOrder, W, K;
 
 await step("scanning a table QR remembers the table and orders go to it", async () => {
   const q = await newCtx("10.30.0.1");
@@ -603,7 +604,15 @@ await step("accept, confirm; the customer sees the progress", async () => {
   await cust.page.waitForURL(/\/account/, { timeout: 8000 }).catch(() => {});
   await cust.page.goto(`${BASE}/order/${qrOrder}`);
   ok("customer sees the new status", await visible(cust.page, "Confirmed"));
-  await post("/__order/status", { order_number: qrOrder, status: "ready" }); // the kitchen finishes (Phase 8)
+  K = await newCtx("10.30.0.8");
+  await staffSignIn(K.page, "cook@cafe92.test", "Cook-Pass-2026");
+  await K.page.waitForURL(/\/staff$/, { timeout: 8000 }).catch(() => {});
+  await K.page.goto(`${BASE}/staff/kitchen`);
+  await card(K.page, qrOrder).waitFor({ timeout: 10000 });
+  await act(K.page, qrOrder, /Start preparing/);
+  ok("kitchen ticket moves to Preparing", await inColK(K.page, /Preparing/, qrOrder));
+  await act(K.page, qrOrder, /Mark ready/);
+  ok("kitchen ticket moves to Ready", await inColK(K.page, /Ready/, qrOrder));
   ok("customer page updates by itself", await cust.page.getByText("Ready", { exact: true }).first().waitFor({ timeout: 15000 }).then(() => true, () => false));
 });
 
@@ -667,6 +676,86 @@ await step("manager prints table QR codes; sign-out ends the staff session", asy
   await M.page.waitForURL(/\/staff\/login/).catch(() => {});
   await M.page.goto(`${BASE}/staff/waiter`);
   ok("after sign-out the dashboard is closed again", M.page.url().endsWith("/staff/login"), M.page.url());
+});
+
+console.log("\nKitchen and bar boards");
+let mixedOrder, BAR;
+
+await step("kitchen sees only food and no customer or money details; roles are separated", async () => {
+  const q = await newCtx("10.40.0.1");
+  await login(q.page, "Diner_QR", "718305");
+  await q.page.waitForURL(/\/account/, { timeout: 8000 }).catch(() => {});
+  await q.page.goto(`${BASE}/t/tabletoken7`);
+  await q.page.waitForURL(/\/menu/).catch(() => {});
+  await q.page.getByRole("button", { name: "Add Carlsberg to cart" }).click();
+  await q.page.getByRole("button", { name: "Add Plain Chips to cart" }).click();
+  await q.page.goto(`${BASE}/checkout`);
+  await q.page.getByLabel("I confirm that I am 18 years or older.").check();
+  await submit(q.page, "Place order");
+  await q.page.waitForURL(/\/order\/C92-/, { timeout: 10000 }).catch(() => {});
+  mixedOrder = q.page.url().split("/").pop();
+  await W.page.reload();
+  await card(W.page, mixedOrder).waitFor({ timeout: 10000 });
+  await act(W.page, mixedOrder, /Accept order/);
+  await act(W.page, mixedOrder, /Confirm and send to kitchen/);
+
+  await K.page.goto(`${BASE}/staff/kitchen`);
+  await card(K.page, mixedOrder).waitFor({ timeout: 10000 });
+  const text = await card(K.page, mixedOrder).innerText();
+  ok("kitchen ticket shows the chips but not the beer", text.includes("1 × Plain Chips") && !text.includes("Carlsberg"), text);
+  ok("ticket shows table and the bar's progress", text.includes("Table T7") && text.includes("Bar: not started"), text);
+  const page = await K.page.locator("body").innerText();
+  ok("no customer name, prices or payment on the kitchen board", !page.includes("Diner_QR") && !page.includes("MWK") && !/airtel|cash|paid/i.test(page));
+  await K.page.goto(`${BASE}/staff/bar`);
+  ok("kitchen cannot open the bar board", await visible(K.page, "You can’t open this page"));
+  await W.page.goto(`${BASE}/staff/kitchen`);
+  ok("waiter cannot open the kitchen board", await visible(W.page, "You can’t open this page"));
+  await W.page.goto(`${BASE}/staff/waiter`);
+});
+
+await step("bar sees the drink with the age confirmation; the order is ready only when both are", async () => {
+  BAR = await newCtx("10.40.0.2");
+  await staffSignIn(BAR.page, "barman@cafe92.test", "Barman-Pass-2026");
+  await BAR.page.waitForURL(/\/staff$/, { timeout: 8000 }).catch(() => {});
+  await BAR.page.goto(`${BASE}/staff/bar`);
+  await card(BAR.page, mixedOrder).waitFor({ timeout: 10000 });
+  const text = await card(BAR.page, mixedOrder).innerText();
+  ok("bar ticket shows the beer, not the chips", text.includes("1 × Carlsberg") && !text.includes("Plain Chips"), text);
+  ok("bar sees the 18+ confirmation", text.includes("guest confirmed 18 or older"));
+  await K.page.goto(`${BASE}/staff/kitchen`);
+  await card(K.page, mixedOrder).waitFor({ timeout: 10000 });
+  await act(K.page, mixedOrder, /Mark ready now/);
+  ok("kitchen part is Ready", await inColK(K.page, /Ready/, mixedOrder));
+  ok("order is still preparing while the bar is not done", (await state()).orders.find((o) => o.order_number === mixedOrder).status === "preparing");
+  await W.page.reload();
+  await card(W.page, mixedOrder).waitFor({ timeout: 10000 });
+  ok("waiter sees per-station progress", (await card(W.page, mixedOrder).innerText()).includes("Kitchen: ready · Bar: waiting"));
+  await act(BAR.page, mixedOrder, /Start preparing/);
+  await act(BAR.page, mixedOrder, /Mark ready/);
+  ok("bar part is Ready", await inColK(BAR.page, /Ready/, mixedOrder));
+  ok("now the whole order is ready", (await state()).orders.find((o) => o.order_number === mixedOrder).status === "ready");
+  await W.page.reload();
+  ok("waiter sees it under Ready to serve", await inCol(W.page, /Ready to serve/, mixedOrder));
+  await act(W.page, mixedOrder, /Mark as served/);
+  await K.page.goto(`${BASE}/staff/kitchen`);
+  await sleep(1500);
+  ok("served orders leave the kitchen board", (await card(K.page, mixedOrder).count()) === 0);
+});
+
+await step("running out of an item stops customers ordering it straight away", async () => {
+  await K.page.goto(`${BASE}/staff/kitchen`);
+  await K.page.getByRole("button", { name: "Mark unavailable: Plain Chips" }).click();
+  await sleep(1500);
+  ok("toggle flips to Back in stock", await K.page.getByRole("button", { name: "Make available: Plain Chips" }).waitFor({ timeout: 8000 }).then(() => true, () => false));
+  const anon = await newCtx("10.40.0.3");
+  await anon.page.goto(`${BASE}/menu`);
+  await anon.page.getByText("Currently unavailable").first().waitFor({ timeout: 10000 });
+  ok("customers can no longer add Plain Chips", (await anon.page.getByRole("button", { name: "Add Plain Chips to cart" }).count()) === 0);
+  ok("kitchen has no switch for drinks", (await K.page.getByRole("button", { name: /Carlsberg/ }).count()) === 0);
+  await K.page.getByRole("button", { name: "Make available: Plain Chips" }).click();
+  await sleep(1500);
+  await anon.page.reload();
+  ok("back in stock: customers can order again", await anon.page.getByRole("button", { name: "Add Plain Chips to cart" }).waitFor({ timeout: 10000 }).then(() => true, () => false));
 });
 
 console.log("\nBrowser health");

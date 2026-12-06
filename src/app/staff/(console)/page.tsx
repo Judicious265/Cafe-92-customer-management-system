@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { AccessDenied } from "@/components/staff/access-denied";
-import { ROLE_LABELS, TABLE_ADMIN_ROLES, WAITER_ROLES, checkStaff } from "@/lib/staff/session";
+import { BAR_ROLES, KITCHEN_ROLES, ROLE_LABELS, TABLE_ADMIN_ROLES, WAITER_ROLES, checkStaff } from "@/lib/staff/session";
 
 export const metadata: Metadata = { title: "Home" };
 
@@ -16,9 +16,11 @@ export default async function StaffHome() {
       <p className="mt-1 text-muted-foreground">Signed in as {ROLE_LABELS[staff.role]}.</p>
       <div className="mt-6 flex flex-wrap gap-3">
         {WAITER_ROLES.includes(staff.role) && <Button asChild><Link href="/staff/waiter">Dine-in orders</Link></Button>}
+        {KITCHEN_ROLES.includes(staff.role) && <Button asChild><Link href="/staff/kitchen">Kitchen board</Link></Button>}
+        {BAR_ROLES.includes(staff.role) && <Button asChild><Link href="/staff/bar">Bar board</Link></Button>}
         {TABLE_ADMIN_ROLES.includes(staff.role) && <Button asChild variant="outline"><Link href="/staff/tables">Table QR codes</Link></Button>}
       </div>
-      {!WAITER_ROLES.includes(staff.role) && !TABLE_ADMIN_ROLES.includes(staff.role) && (
+      {!WAITER_ROLES.includes(staff.role) && !TABLE_ADMIN_ROLES.includes(staff.role) && !KITCHEN_ROLES.includes(staff.role) && !BAR_ROLES.includes(staff.role) && (
         <p className="mt-6 text-sm text-muted-foreground">Your dashboard is not available yet. It arrives in a later phase.</p>
       )}
     </main>
