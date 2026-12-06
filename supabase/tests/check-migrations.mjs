@@ -619,6 +619,149 @@ await test("waiters still see their own orders' items with station progress", as
   });
 });
 
+// --- Phase 9: delivery ------------------------------------------------------------------
+console.log("Delivery management");
+const sup = await mkStaff("supervisor", "Supervisor");
+const r1 = await mkStaff("delivery", "Rider One");
+const r2 = await mkStaff("delivery", "Rider Two");
+await db.query(`update employees set phone = '+265991777001' where id = $1`, [r1]);
+const board = async () => { let b; await asStaff(sup, async () => { b = (await db.query(`select delivery_board() b`)).rows[0].b; }); return b; };
+const assign = (o, rider) => db.query(`select assign_delivery($1, $2) a`, [o, rider]).then((r) => r.rows[0].a);
+const ride = (a, step, note = null) => db.query(`select rider_update($1, $2, $3) s`, [a, step, note]);
+const jobs = async (uid) => { let j; await asStaff(uid, async () => { j = (await db.query(`select rider_jobs() j`)).rows[0].j; }); return j; };
+const confirmedDelivery = async () => {
+  const o = await place(base({ items: [{ menu_item_id: rice.id, quantity: 1 }] }));
+  await asStaff(sup, async () => { await adv(o.order_id, "received"); await adv(o.order_id, "confirmed"); });
+  return o;
+};
+const readyDelivery = async () => {
+  const o = await confirmedDelivery();
+  await asStaff(kit, () => setSt(o.order_id, "kitchen", "ready"));
+  return o;
+};
+
+await test("supervisor confirms a delivery order, and it appears on the delivery board with rider choices", async () => {
+  const o = await place(base({ items: [{ menu_item_id: rice.id, quantity: 1 }] }));
+  await asStaff(sup, async () => { await adv(o.order_id, "received"); await adv(o.order_id, "confirmed"); });
+  const b = await board();
+  const row = b.orders.find((x) => x.id === o.order_id);
+  assert(row && row.status === "confirmed" && row.assignment === null && row.phone === "+265991000001", "order missing from board");
+  const names = b.riders.map((r) => r.name).sort().join();
+  assert(names === "Rider One,Rider Two" && b.riders.every((r) => r.active_jobs === 0), "riders: " + names);
+});
+await test("only supervisors and managers can see the board or assign", async () => {
+  const o = await confirmedDelivery();
+  for (const [who, uid] of [["waiter", w1], ["kitchen", kit], ["rider", r1], ["finance", fin]]) {
+    await asStaff(uid, () => expectError(db.query(`select delivery_board()`), /cannot open the delivery board/, who + " board"));
+    await asStaff(uid, () => expectError(assign(o.order_id, r1), /cannot assign deliveries/, who + " assign"));
+  }
+  await asRole("anon", () => expectError(db.query(`select delivery_board()`), /permission denied/, "anon"));
+  await asStaff(mgr, async () => { await assign(o.order_id, r1); });
+});
+await test("assignment rules: confirmed first, real riders only, delivery orders only", async () => {
+  const early = await place(base({ items: [{ menu_item_id: rice.id, quantity: 1 }] }));
+  await asStaff(sup, () => expectError(assign(early.order_id, r1), /Confirm the order first/, "unconfirmed"));
+  const o = await confirmedDelivery();
+  await asStaff(sup, () => expectError(assign(o.order_id, w1), /not an active delivery rider/, "waiter as rider"));
+  await asStaff(sup, () => expectError(assign(o.order_id, "00000000-0000-0000-0000-000000000000"), /not an active delivery rider/, "unknown"));
+  const dineOrder = await dine();
+  await asStaff(sup, () => expectError(assign(dineOrder.order_id, r1), /Delivery order not found/, "dine-in"));
+  const off = await mkStaff("delivery", "Off duty"); await db.query(`update employees set is_active = false where id = $1`, [off]);
+  await asStaff(sup, () => expectError(assign(o.order_id, off), /not an active delivery rider/, "inactive rider"));
+});
+await test("full journey: assign, accept, collect only when ready, deliver, complete", async () => {
+  const o = await confirmedDelivery();
+  let a; await asStaff(sup, async () => { a = await assign(o.order_id, r1); });
+  assert((await jobs(r1)).length >= 1 && (await jobs(r1)).some((j) => j.assignment_id === a && j.assignment_status === "assigned"), "rider cannot see the job");
+  assert(!(await jobs(r2)).some((j) => j.assignment_id === a), "other rider sees the job");
+  await asStaff(r2, () => expectError(ride(a, "accept"), /not assigned to you/, "other rider accepts"));
+  await asStaff(r1, () => expectError(ride(a, "picked_up"), /Accept the delivery/, "collect before accepting"));
+  await asStaff(r1, () => ride(a, "accept"));
+  await asStaff(r1, () => expectError(ride(a, "picked_up"), /not ready yet/, "collect before the kitchen is done"));
+  await asStaff(kit, () => setSt(o.order_id, "kitchen", "ready"));
+  assert((await statusOf(o.order_id)) === "ready", "should be ready");
+  await asStaff(r1, () => expectError(ride(a, "delivered"), /Collect the order/, "deliver before collecting"));
+  await asStaff(r1, () => ride(a, "picked_up"));
+  assert((await statusOf(o.order_id)) === "out_for_delivery", "pick-up should dispatch the order");
+  const t = await p6q(`select delivered_at from delivery_assignments where id = $1`, [a]);
+  assert(t.delivered_at === null, "dispatch must not mark the order delivered");
+  await asStaff(r1, () => ride(a, "delivered", "Handed to customer"));
+  assert((await statusOf(o.order_id)) === "delivered", "should be delivered");
+  const done = await p6q(`select status, picked_up_at, accepted_at, delivered_at from delivery_assignments where id = $1`, [a]);
+  assert(done.status === "delivered" && done.picked_up_at && done.accepted_at && done.delivered_at, "timestamps missing");
+  const items = (await db.query(`select distinct status from order_items where order_id = $1`, [o.order_id])).rows.map((r) => r.status);
+  assert(items.join() === "served", "items: " + items);
+  await asStaff(r1, () => expectError(ride(a, "delivered"), /Collect the order/, "double delivery"));
+  await asStaff(sup, () => adv(o.order_id, "completed"));
+  assert((await statusOf(o.order_id)) === "completed", "should be completed");
+  const hist = (await db.query(`select to_status, note from order_status_history where order_id = $1 order by id`, [o.order_id])).rows.map((r) => r.to_status);
+  assert(hist.join() === "pending,received,confirmed,preparing,ready,out_for_delivery,delivered,completed".replace("preparing,", "preparing,") || hist.join().includes("ready,out_for_delivery,delivered,completed"), "history: " + hist);
+  const n = (await db.query(`select kind from notifications where order_id = $1 and kind in ('delivery_assignment','delivery_completed') order by created_at, id`, [o.order_id])).rows.map((r) => r.kind);
+  assert(n.includes("delivery_assignment") && n.includes("delivery_completed"), "notifications: " + n);
+});
+await test("nobody can dispatch or deliver an order except through the rider steps", async () => {
+  const o = await readyDelivery();
+  for (const [who, uid] of [["manager", mgr], ["supervisor", sup], ["waiter", w1], ["rider", r1]]) {
+    await asStaff(uid, () => expectError(adv(o.order_id, "out_for_delivery"), /cannot change|assigned to another/, who + " dispatch"));
+  }
+  await asStaff(sup, () => expectError(adv(o.order_id, "served"), /Delivery orders are not served/, "serve a delivery"));
+  const d = await dine();
+  await asStaff(w1, async () => { await adv(d.order_id, "received"); await adv(d.order_id, "confirmed"); });
+  await asStaff(mgr, () => adv(d.order_id, "cancelled", "test"));
+  await expectError(db.query(`update orders set status = 'out_for_delivery' where id = $1`, [d.order_id]), /Illegal|not delivered/, "dine-in dispatch");
+});
+await test("riders cannot read orders, payments or other riders' jobs, and cannot edit assignments", async () => {
+  const o = await readyDelivery(); let a; await asStaff(sup, async () => { a = await assign(o.order_id, r1); });
+  await asStaff(r1, async () => {
+    assert((await db.query(`select id from orders`)).rows.length === 0, "rider can read orders directly");
+    assert((await db.query(`select id from payments`)).rows.length === 0, "rider can read payments");
+    assert((await db.query(`select id from order_status_history`)).rows.length === 0, "rider can read history");
+    await expectError(db.query(`update delivery_assignments set status = 'delivered' where id = $1`, [a]).then((r) => { if (r.affectedRows === 0) throw new Error("no rows"); }), /no rows|permission/, "rider direct update");
+    await expectError(db.query(`insert into delivery_assignments (order_id, rider_id) values ($1, $2)`, [o.order_id, r1]), /row-level security|permission/, "rider direct insert");
+  });
+  await asStaff(w1, () => expectError(db.query(`select rider_jobs()`), /for delivery riders/, "waiter rider_jobs"));
+  await asStaff(r2, () => expectError(ride(a, "failed", "x"), /not assigned to you/, "other rider fails it"));
+  const j = (await jobs(r1)).find((x) => x.assignment_id === a);
+  assert(j.address && j.phone && j.items.length === 1 && !("payment_reference" in j), "job details wrong");
+});
+await test("reassigning: the first rider loses the job, only one live assignment, no change after pick-up", async () => {
+  const o = await readyDelivery(); let a1, a2;
+  await asStaff(sup, async () => { a1 = await assign(o.order_id, r1); });
+  await asStaff(sup, () => expectError(assign(o.order_id, r1), /already has the order/, "same rider"));
+  await asStaff(sup, async () => { a2 = await assign(o.order_id, r2); });
+  assert((await p6q(`select status from delivery_assignments where id = $1`, [a1])).status === "reassigned", "first not reassigned");
+  assert(!(await jobs(r1)).some((j) => j.assignment_id === a1), "first rider still sees the job");
+  await asStaff(r1, () => expectError(ride(a1, "accept"), /already reassigned/, "old rider accepts"));
+  assert((await db.query(`select 1 from notifications where order_id = $1 and target_employee_id = $2 and payload->>'event' = 'removed'`, [o.order_id, r1])).rows.length === 1, "no 'removed' notice");
+  await asStaff(r2, async () => { await ride(a2, "accept"); await ride(a2, "picked_up"); });
+  await asStaff(sup, () => expectError(assign(o.order_id, r1), /already collected/, "after pick-up"));
+});
+await test("declined and failed deliveries return to the supervisor, who can send another rider", async () => {
+  const o = await readyDelivery(); let a1, a2, a3;
+  await asStaff(sup, async () => { a1 = await assign(o.order_id, r1); });
+  await asStaff(r1, () => expectError(ride(a1, "decline"), /give a reason/, "decline without reason"));
+  await asStaff(r1, () => ride(a1, "decline", "Motorbike broke down"));
+  assert((await p6q(`select status from delivery_assignments where id = $1`, [a1])).status === "reassigned", "declined state");
+  await asStaff(sup, async () => { a2 = await assign(o.order_id, r2); });
+  await asStaff(r2, async () => { await ride(a2, "accept"); await ride(a2, "picked_up"); });
+  await asStaff(r2, () => expectError(ride(a2, "decline", "x"), /already accepted/, "decline after accepting"));
+  await asStaff(r2, () => ride(a2, "failed", "Customer not answering"));
+  assert((await statusOf(o.order_id)) === "out_for_delivery", "a failed delivery must not mark the order delivered");
+  const b = (await board()).orders.find((x) => x.id === o.order_id);
+  assert(b.assignment.status === "failed" && b.assignment.note === "Customer not answering", "board does not show the failure");
+  await asStaff(sup, async () => { a3 = await assign(o.order_id, r1); });
+  await asStaff(r1, async () => { await ride(a3, "accept"); await ride(a3, "picked_up"); await ride(a3, "delivered"); });
+  assert((await statusOf(o.order_id)) === "delivered", "second attempt should deliver");
+  const ev = (await db.query(`select payload->>'event' e from notifications where order_id = $1 and kind = 'delivery_assignment' and target_role_id is not null`, [o.order_id])).rows.map((r) => r.e);
+  assert(ev.includes("declined") && ev.includes("failed"), "events: " + ev);
+});
+await test("workload: the board counts each rider's live jobs", async () => {
+  const o = await confirmedDelivery();
+  await asStaff(sup, async () => { await assign(o.order_id, r2); });
+  const riders = (await board()).riders;
+  assert(riders.find((r) => r.name === "Rider Two").active_jobs >= 1, "workload not counted");
+});
+
 // --- Sample seed ------------------------------------------------------------------------
 console.log("Sample seed");
 await test("seed.sql runs, is repeatable, and the sample menu is orderable", async () => {

@@ -3,7 +3,7 @@ import http from "node:http";
 import { randomUUID } from "node:crypto";
 
 const T = { customers: [], customer_sessions: [], phone_otps: [], orders: [],
-  menu_categories: [], menu_items_public: [], menu_item_customisations: [], delivery_zones_public: [], tables: [], table_sessions: [], employees: [], order_status_history: [] };
+  menu_categories: [], menu_items_public: [], menu_item_customisations: [], delivery_zones_public: [], tables: [], table_sessions: [], employees: [], order_status_history: [], delivery_assignments: [] };
 
 // Seed data for the ordering flows. Real validation lives in SQL (place_order) and is tested by `npm run db:check`;
 // this stand-in only mirrors enough of it to exercise the web app end to end.
@@ -33,8 +33,11 @@ const USERS = [
   { id: id(), email: "finance@cafe92.test", password: "Finance-Pass-2026", name: "Fiona Finance", role: "finance" },
   { id: id(), email: "cook@cafe92.test", password: "Cook-Pass-2026", name: "Chef Chikondi", role: "kitchen" },
   { id: id(), email: "barman@cafe92.test", password: "Barman-Pass-2026", name: "Baraka Barman", role: "bartender" },
+  { id: id(), email: "super@cafe92.test", password: "Super-Pass-2026", name: "Sam Supervisor", role: "supervisor" },
+  { id: id(), email: "rider@cafe92.test", password: "Rider-Pass-2026", name: "Rita Rider", role: "delivery", phone: "+265991777001" },
+  { id: id(), email: "rider2@cafe92.test", password: "Rider2-Pass-2026", name: "Remy Rider", role: "delivery", phone: "+265991777002" },
 ];
-for (const u of USERS) T.employees.push({ id: u.id, full_name: u.name, role: u.role, is_active: true });
+for (const u of USERS) T.employees.push({ id: u.id, full_name: u.name, role: u.role, phone: u.phone ?? null, is_active: true });
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
 const tokenFor = (u) => `${b64({ alg: "HS256", typ: "JWT" })}.${b64({ sub: u.id, role: "authenticated", aud: "authenticated", email: u.email, exp: Math.floor(Date.now() / 1000) + 3600 })}.mocksig`;
 const userFromAuth = (req) => {
@@ -44,8 +47,10 @@ const userFromAuth = (req) => {
 const authUser = (u) => ({ id: u.id, aud: "authenticated", role: "authenticated", email: u.email, app_metadata: {}, user_metadata: {}, created_at: new Date().toISOString() });
 const ALLOWED = {
   waiter: ["pending>received", "received>confirmed", "ready>served", "pending>cancelled", "received>cancelled"],
+  supervisor: ["pending>received", "received>confirmed", "pending>cancelled", "received>cancelled", "delivered>completed", "ready>served"],
   manager: ["pending>received", "received>confirmed", "confirmed>preparing", "preparing>ready", "ready>served", "pending>cancelled", "received>cancelled", "confirmed>cancelled", "preparing>cancelled"],
 };
+const LIVE = ["assigned", "accepted", "picked_up"];
 const ACTIVE = ["pending", "received", "confirmed", "preparing", "ready"];
 let orderSeq = 1000; // keeps clear of order numbers seeded by other tests
 const limits = new Map();
@@ -203,6 +208,80 @@ http.createServer(async (req, res) => {
     return json(res, 200, null);
   }
 
+  // --- Delivery (Phase 9) ---------------------------------------------------------
+  if (["delivery_board", "assign_delivery", "rider_jobs", "rider_update"].some((n) => path === `/rest/v1/rpc/${n}`)) {
+    const u = userFromAuth(req);
+    const fail = (m) => json(res, 400, { code: "P0001", message: m });
+    const args = JSON.parse(bodyText || "{}");
+    const lastA = (oid) => T.delivery_assignments.filter((a) => a.order_id === oid).sort((a, b) => (a.assigned_at < b.assigned_at ? 1 : -1))[0] ?? null;
+    const emp = (rid) => T.employees.find((e) => e.id === rid);
+    const note = (o, to, text) => T.order_status_history.push({ order_id: o.id, from_status: o.status, to_status: to, changed_by: u.id, note: text });
+    if (path.endsWith("delivery_board")) {
+      if (!u || !["supervisor", "manager"].includes(u.role)) return fail("C92: You cannot open the delivery board.");
+      const orders = T.orders.filter((o) => o.type === "delivery" && ["pending", "received", "confirmed", "preparing", "ready", "out_for_delivery"].includes(o.status)).map((o) => {
+        const a = lastA(o.id); const z = T.delivery_zones_public.find((x) => x.id === o.delivery_zone_id);
+        return { id: o.id, order_number: o.order_number, status: o.status, created_at: o.created_at, zone: z?.name ?? null, address: o.delivery_address, landmark: null, instructions: null,
+          phone: o.delivery_phone, customer: o.customer_nickname, total: o.total, payment_method: o.payment_method ?? "cash", payment_status: o.payment_status ?? "pending",
+          item_count: o.order_items.reduce((n, i) => n + i.quantity, 0),
+          assignment: a ? { id: a.id, status: a.status, rider_id: a.rider_id, rider_name: emp(a.rider_id).full_name, rider_phone: emp(a.rider_id).phone, note: a.note ?? null, assigned_at: a.assigned_at, picked_up_at: a.picked_up_at ?? null } : null };
+      });
+      const riders = T.employees.filter((e) => e.role === "delivery" && e.is_active).map((e) => ({ id: e.id, name: e.full_name, phone: e.phone, active_jobs: T.delivery_assignments.filter((a) => a.rider_id === e.id && LIVE.includes(a.status)).length }));
+      const delivered = T.orders.filter((o) => o.type === "delivery" && o.status === "delivered").map((o) => { const a = lastA(o.id); return { id: o.id, order_number: o.order_number, status: o.status, rider_name: a ? emp(a.rider_id).full_name : null, delivered_at: a?.delivered_at ?? null }; });
+      return json(res, 200, { orders, riders, delivered });
+    }
+    if (path.endsWith("assign_delivery")) {
+      if (!u || !["supervisor", "manager"].includes(u.role)) return fail("C92: You cannot assign deliveries.");
+      const o = T.orders.find((x) => x.id === args.p_order);
+      if (!o || o.type !== "delivery") return fail("C92: Delivery order not found.");
+      if (!["confirmed", "preparing", "ready", "out_for_delivery"].includes(o.status)) return fail("C92: Confirm the order first. A rider can be assigned once it is confirmed.");
+      const r = emp(args.p_rider);
+      if (!r || r.role !== "delivery" || !r.is_active) return fail("C92: That person is not an active delivery rider.");
+      const live = T.delivery_assignments.find((a) => a.order_id === o.id && LIVE.includes(a.status));
+      if (live) {
+        if (live.status === "picked_up") return fail("C92: The rider has already collected this order. Ask the rider to report a failed delivery first.");
+        if (live.rider_id === r.id) return fail("C92: This rider already has the order.");
+        live.status = "reassigned";
+      }
+      T.delivery_assignments.push({ id: id(), order_id: o.id, rider_id: r.id, assigned_by: u.id, status: "assigned", assigned_at: new Date().toISOString(), picked_up_at: null, delivered_at: null, note: null });
+      return json(res, 200, T.delivery_assignments.at(-1).id);
+    }
+    if (path.endsWith("rider_jobs")) {
+      if (!u || u.role !== "delivery") return fail("C92: This page is for delivery riders.");
+      const out = T.delivery_assignments.filter((a) => a.rider_id === u.id && (LIVE.includes(a.status) || a.status === "delivered")).map((a) => {
+        const o = T.orders.find((x) => x.id === a.order_id); const z = T.delivery_zones_public.find((x) => x.id === o.delivery_zone_id);
+        return { assignment_id: a.id, assignment_status: a.status, assigned_at: a.assigned_at, accepted_at: a.accepted_at ?? null, picked_up_at: a.picked_up_at, delivered_at: a.delivered_at,
+          order_id: o.id, order_number: o.order_number, order_status: o.status, customer: o.customer_nickname, phone: o.delivery_phone, zone: z?.name ?? null,
+          address: o.delivery_address, landmark: null, instructions: null, total: o.total, payment_method: o.payment_method ?? "cash", payment_status: o.payment_status ?? "pending",
+          items: o.order_items.map((i) => ({ name: i.item_name, quantity: i.quantity })) };
+      });
+      return json(res, 200, out);
+    }
+    // rider_update
+    if (!u || u.role !== "delivery") return fail("C92: This action is for delivery riders.");
+    const a = T.delivery_assignments.find((x) => x.id === args.p_assignment && x.rider_id === u.id);
+    if (!a) return fail("C92: This delivery is not assigned to you.");
+    const o = T.orders.find((x) => x.id === a.order_id);
+    const n = (args.p_note ?? "").trim() || null;
+    const step = args.p_step;
+    if (step === "accept") { if (a.status !== "assigned") return fail(`C92: This delivery is already ${a.status}.`); a.status = "accepted"; a.accepted_at = new Date().toISOString(); }
+    else if (step === "picked_up") {
+      if (a.status !== "accepted") return fail("C92: Accept the delivery before collecting it.");
+      if (o.status === "ready") { note(o, "out_for_delivery", "Collected by rider"); o.status = "out_for_delivery"; }
+      else if (o.status !== "out_for_delivery") return fail("C92: This order is not ready yet. Please wait for the kitchen.");
+      a.status = "picked_up"; a.picked_up_at = new Date().toISOString();
+    } else if (step === "delivered") {
+      if (a.status !== "picked_up" || o.status !== "out_for_delivery") return fail("C92: Collect the order before marking it delivered.");
+      note(o, "delivered", n ?? "Delivered by rider"); o.status = "delivered"; for (const i of o.order_items) i.status = "served";
+      a.status = "delivered"; a.delivered_at = new Date().toISOString();
+    } else if (step === "failed" || step === "decline") {
+      if (!LIVE.includes(a.status)) return fail(`C92: This delivery is already ${a.status}.`);
+      if (step === "decline" && a.status !== "assigned") return fail("C92: You have already accepted this delivery.");
+      if (!n) return fail("C92: Please give a reason.");
+      a.status = step === "decline" ? "reassigned" : "failed"; a.note = n;
+    } else return fail("C92: That action is not valid.");
+    return json(res, 200, step);
+  }
+
   // --- RPC ------------------------------------------------------------------------
   if (path === "/rest/v1/rpc/hit_rate_limit") {
     const { p_key, p_limit, p_window_seconds } = JSON.parse(bodyText);
@@ -286,6 +365,9 @@ http.createServer(async (req, res) => {
     let list = applyFilters(rows, url.searchParams);
     if ((url.searchParams.get("select") ?? "").includes("order_items(")) {
       list = list.map((o) => ({ ...o, order_items: (o.order_items ?? []).map((i) => ({ customisations: [], notes: null, ...i })) }));
+    }
+    if ((url.searchParams.get("select") ?? "").includes("employees(")) {
+      list = list.map((a) => { const e = T.employees.find((x) => x.id === a.rider_id); return { ...a, employees: e ? { full_name: e.full_name, phone: e.phone } : null }; });
     }
     if ((url.searchParams.get("select") ?? "").includes("tables(")) {
       list = list.map((o) => ({ ...o,

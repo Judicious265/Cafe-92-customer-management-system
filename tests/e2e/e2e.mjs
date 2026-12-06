@@ -758,6 +758,101 @@ await step("running out of an item stops customers ordering it straight away", a
   ok("back in stock: customers can order again", await anon.page.getByRole("button", { name: "Add Plain Chips to cart" }).waitFor({ timeout: 10000 }).then(() => true, () => false));
 });
 
+console.log("\nDelivery: supervisor, rider and customer");
+let SUP, RID;
+const dstate = async () => { const s = await state(); return { order: s.orders.find((o) => o.order_number === firstOrderNumber), assignments: s.delivery_assignments }; };
+
+await step("supervisor accepts and confirms the delivery order, then assigns a rider", async () => {
+  SUP = await newCtx("10.50.0.1");
+  await staffSignIn(SUP.page, "super@cafe92.test", "Super-Pass-2026");
+  await SUP.page.waitForURL(/\/staff$/, { timeout: 8000 }).catch(() => {});
+  await SUP.page.goto(`${BASE}/staff/delivery`);
+  ok("new delivery order is under New orders", await inCol(SUP.page, /New orders/, firstOrderNumber));
+  const text = await card(SUP.page, firstOrderNumber).innerText();
+  ok("card shows the area, address and the customer's number", text.includes("Area 47") && text.includes("Sector 3") && /\+265/.test(text), text);
+  await act(SUP.page, firstOrderNumber, /Accept order/);
+  await act(SUP.page, firstOrderNumber, /Confirm delivery order/);
+  ok("confirmed order moves to Being prepared", await inCol(SUP.page, /Being prepared/, firstOrderNumber));
+  ok("order is confirmed in the database", (await dstate()).order.status === "confirmed");
+  await card(SUP.page, firstOrderNumber).getByLabel("Assign a rider").selectOption({ label: "Rita Rider (0 active)" });
+  await act(SUP.page, firstOrderNumber, /Assign rider/);
+  ok("assignment saved as 'assigned'", (await dstate()).assignments.some((a) => a.status === "assigned"));
+  ok("board shows the rider and that they have not accepted yet", (await card(SUP.page, firstOrderNumber).innerText()).includes("Rita Rider") && (await card(SUP.page, firstOrderNumber).innerText()).includes("waiting for the rider to accept"));
+  const body = await SUP.page.locator("body").innerText();
+  ok("riders on duty list shows both riders", body.includes("Rita Rider") && body.includes("Remy Rider"));
+});
+
+await step("the rider sees only their own job, with the contact details", async () => {
+  RID = await newCtx("10.50.0.2");
+  await staffSignIn(RID.page, "rider@cafe92.test", "Rider-Pass-2026");
+  await RID.page.waitForURL(/\/staff$/, { timeout: 8000 }).catch(() => {});
+  await RID.page.goto(`${BASE}/staff/rider`);
+  await card(RID.page, firstOrderNumber).waitFor({ timeout: 10000 });
+  const text = await card(RID.page, firstOrderNumber).innerText();
+  ok("job shows the address and the customer's phone", text.includes("Sector 3") && /\+265/.test(text) && text.includes("1 × Plain Chips"), text);
+  ok("rider is told finance confirms electronic payment", text.includes("confirmed by finance"));
+  ok("new job is marked as needing acceptance", text.includes("New: please accept"));
+  await RID.page.goto(`${BASE}/staff/delivery`);
+  ok("rider cannot open the supervisor's delivery board", await visible(RID.page, "You can’t open this page"));
+  await RID.page.goto(`${BASE}/staff/kitchen`);
+  ok("rider cannot open the kitchen board", await visible(RID.page, "You can’t open this page"));
+  const other = await newCtx("10.50.0.3");
+  await staffSignIn(other.page, "rider2@cafe92.test", "Rider2-Pass-2026");
+  await other.page.goto(`${BASE}/staff/rider`);
+  await other.page.getByText("Nothing assigned to you").waitFor({ timeout: 10000 });
+  ok("another rider does not see this job", (await card(other.page, firstOrderNumber).count()) === 0);
+  await SUP.page.goto(`${BASE}/staff/rider`);
+  ok("supervisor cannot open the rider page", await visible(SUP.page, "You can’t open this page"));
+});
+
+await step("rider accepts; the customer sees the rider; collection waits for the kitchen", async () => {
+  await RID.page.goto(`${BASE}/staff/rider`);
+  await card(RID.page, firstOrderNumber).waitFor({ timeout: 10000 });
+  await O.page.goto(`${BASE}/order/${firstOrderNumber}`);
+  ok("customer sees no rider before acceptance", (await O.page.locator("[data-rider]").count()) === 0 && await visible(O.page, "going to the kitchen"));
+  await act(RID.page, firstOrderNumber, /Accept delivery/);
+  ok("assignment is accepted", (await dstate()).assignments.some((a) => a.status === "accepted"));
+  const collect = card(RID.page, firstOrderNumber).getByRole("button", { name: /I have collected the order/ });
+  ok("collect button is disabled until the order is ready", await collect.isDisabled());
+  await O.page.reload();
+  const rider = await O.page.locator("[data-rider]").innerText().catch(() => "");
+  ok("customer now sees the rider's name and phone", rider.includes("Rita Rider") && rider.includes("+265991777001"), rider);
+});
+
+await step("kitchen finishes; rider collects; dispatch alone does not mean delivered", async () => {
+  await K.page.goto(`${BASE}/staff/kitchen`);
+  await card(K.page, firstOrderNumber).waitFor({ timeout: 10000 });
+  await act(K.page, firstOrderNumber, /Mark ready now/);
+  ok("order is ready", (await dstate()).order.status === "ready");
+  ok("supervisor sees it under Ready for collection", await (async () => { await SUP.page.goto(`${BASE}/staff/delivery`); return inCol(SUP.page, /Ready for collection/, firstOrderNumber); })());
+  await RID.page.goto(`${BASE}/staff/rider`);
+  await card(RID.page, firstOrderNumber).waitFor({ timeout: 10000 });
+  await act(RID.page, firstOrderNumber, /I have collected the order/);
+  const d = await dstate();
+  ok("order is out for delivery, not delivered", d.order.status === "out_for_delivery" && d.assignments.some((a) => a.status === "picked_up" && !a.delivered_at), d.order.status);
+  await O.page.reload();
+  ok("customer sees 'on its way'", await visible(O.page, "Your order is on its way."));
+  await SUP.page.goto(`${BASE}/staff/delivery`);
+  ok("supervisor sees it under On the way", await inCol(SUP.page, /On the way/, firstOrderNumber));
+  ok("supervisor cannot reassign after collection", (await card(SUP.page, firstOrderNumber).getByLabel(/Assign a rider|Change rider/).count()) === 0);
+});
+
+await step("rider marks it delivered; supervisor completes it", async () => {
+  await RID.page.goto(`${BASE}/staff/rider`);
+  await card(RID.page, firstOrderNumber).waitFor({ timeout: 10000 });
+  await act(RID.page, firstOrderNumber, /Mark as delivered/);
+  const d = await dstate();
+  ok("order is delivered with a completion time", d.order.status === "delivered" && d.assignments.some((a) => a.status === "delivered" && a.delivered_at));
+  await RID.page.reload();
+  ok("job moves to the rider's delivered list", await RID.page.locator(`[data-done="${firstOrderNumber}"]`).waitFor({ timeout: 10000 }).then(() => true, () => false));
+  await O.page.reload();
+  ok("customer sees it delivered", await visible(O.page, "Your order has been delivered"));
+  await SUP.page.goto(`${BASE}/staff/delivery`);
+  ok("supervisor sees it under Delivered", await inCol(SUP.page, /Delivered, waiting/, firstOrderNumber));
+  await act(SUP.page, firstOrderNumber, /Mark completed/);
+  ok("order is completed", (await dstate()).order.status === "completed");
+});
+
 console.log("\nBrowser health");
 const real = consoleProblems.filter((p) => !/401|403|406|Failed to load resource/.test(p));
 ok("no page errors, hydration errors or console errors", real.length === 0, real.slice(0, 5).join("\n        "));

@@ -41,3 +41,5 @@ export const WAITER_ROLES: StaffRole[] = ["waiter", "supervisor", "manager"];
 export const KITCHEN_ROLES: StaffRole[] = ["kitchen", "supervisor", "manager"];
 export const BAR_ROLES: StaffRole[] = ["bartender", "supervisor", "manager"];
 export const TABLE_ADMIN_ROLES: StaffRole[] = ["supervisor", "manager", "admin"];
+export const DELIVERY_ADMIN_ROLES: StaffRole[] = ["supervisor", "manager"];
+export const RIDER_ROLES: StaffRole[] = ["delivery"];

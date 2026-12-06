@@ -10,7 +10,7 @@ import { getStaff } from "./session";
 export type StaffFormState = { error?: string; ok?: boolean };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const STEPS = new Set(["received", "confirmed", "served", "cancelled"]);
+const STEPS = new Set(["received", "confirmed", "served", "cancelled", "completed"]);
 
 export async function staffLoginAction(_prev: StaffFormState, fd: FormData): Promise<StaffFormState> {
   const email = String(fd.get("email") ?? "").trim().toLowerCase();
@@ -54,6 +54,7 @@ export async function advanceOrderAction(_prev: StaffFormState, fd: FormData): P
     return { error: friendlyOrderError(error.message) };
   }
   revalidatePath("/staff/waiter");
+  revalidatePath("/staff/delivery");
   return { ok: true };
 }
 
@@ -102,5 +103,41 @@ export async function setAvailabilityAction(_prev: StaffFormState, fd: FormData)
   revalidatePath("/staff/kitchen");
   revalidatePath("/staff/bar");
   revalidatePath("/menu");
+  return { ok: true };
+}
+
+const RIDER_STEPS = new Set(["accept", "picked_up", "delivered", "failed", "decline"]);
+
+/** Supervisor: give a delivery order to a rider (or move it to another rider). */
+export async function assignDeliveryAction(_prev: StaffFormState, fd: FormData): Promise<StaffFormState> {
+  const orderId = String(fd.get("orderId") ?? "");
+  const riderId = String(fd.get("riderId") ?? "");
+  if (!UUID.test(orderId)) return { error: "That action is not valid." };
+  if (!UUID.test(riderId)) return { error: "Choose a rider." };
+  if (!(await getStaff())) return { error: "Your session has ended. Please sign in again." };
+  const sb = await createClient();
+  const { error } = await sb.rpc("assign_delivery", { p_order: orderId, p_rider: riderId });
+  if (error) {
+    if (!error.message?.startsWith("C92: ")) console.error("assign_delivery failed:", error.message);
+    return { error: friendlyOrderError(error.message) };
+  }
+  revalidatePath("/staff/delivery");
+  return { ok: true };
+}
+
+/** Rider: accept, collect, deliver, decline or report a failed delivery. The database checks the order of steps. */
+export async function riderUpdateAction(_prev: StaffFormState, fd: FormData): Promise<StaffFormState> {
+  const assignmentId = String(fd.get("assignmentId") ?? "");
+  const step = String(fd.get("step") ?? "");
+  const note = String(fd.get("note") ?? "").trim();
+  if (!UUID.test(assignmentId) || !RIDER_STEPS.has(step)) return { error: "That action is not valid." };
+  if (!(await getStaff())) return { error: "Your session has ended. Please sign in again." };
+  const sb = await createClient();
+  const { error } = await sb.rpc("rider_update", { p_assignment: assignmentId, p_step: step, p_note: note || null });
+  if (error) {
+    if (!error.message?.startsWith("C92: ")) console.error("rider_update failed:", error.message);
+    return { error: friendlyOrderError(error.message) };
+  }
+  revalidatePath("/staff/rider");
   return { ok: true };
 }

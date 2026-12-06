@@ -84,6 +84,18 @@ Pages: `/cart`, `/checkout`, `/order/[orderNumber]` (confirmation). The menu has
 - Served or cancelled orders update their item statuses automatically and leave the boards.
 - Delivery orders also appear on the boards once confirmed, but accepting and confirming delivery orders (a supervisor job) is built in Phase 9. Instant push and sound for new tickets is Phase 12; the boards refresh every 5 seconds meanwhile.
 
+## Delivery management (Phase 9)
+
+Run `supabase/migrations/009_delivery.sql` in the Supabase SQL editor (after 008).
+
+- **Supervisors and managers** open `/staff/delivery`: accept and confirm delivery orders, see which are being prepared, ready or on the way, assign (or reassign) an available rider, and mark delivered orders completed.
+- **Riders** (role `delivery`) open `/staff/rider`: they see only their own jobs, with the customer's name, phone, address, items and what to collect. The steps are accept, collect, mark delivered. A rider can decline a new job, or report a failed delivery with a reason; the supervisor then sends another rider.
+- Collecting an order moves it to "out for delivery". Only the rider's "delivered" step marks it delivered (and records the time); dispatch alone never does. Managers have no shortcut around the rider steps.
+- Customers see delivery progress on their order page, and the rider's name and phone once the rider has accepted.
+- Riders cannot read the orders or payments tables directly; they use `rider_jobs()`. Nobody changes assignments directly; all steps go through database functions that check the order of steps.
+- Create rider accounts like other staff (`supabase/create-staff.sql`, role `delivery`), and a `supervisor` account for the delivery board.
+- Cash collected by riders is not recorded yet; that arrives with finance in Phase 10. Notifications for assignments and deliveries are stored; sound and push alerts arrive in Phase 12.
+
 ## Testing
 
 - `npm test` unit tests for phone, validation, tokens and the SMS client.

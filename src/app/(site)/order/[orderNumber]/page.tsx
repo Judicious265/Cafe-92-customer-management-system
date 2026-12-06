@@ -14,7 +14,7 @@ export const metadata: Metadata = { title: "Order confirmation", robots: { index
 
 type Custom = { group: string; option: string; price_delta: number };
 type OrderDetail = {
-  order_number: string; type: "dine_in" | "delivery"; status: OrderStatus; subtotal: string | number; delivery_fee: string | number;
+  id: string; order_number: string; type: "dine_in" | "delivery"; status: OrderStatus; subtotal: string | number; delivery_fee: string | number;
   total: string | number; payment_method: PaymentMethod; payment_status: string; delivery_address: string | null;
   special_instructions: string | null; created_at: string; tables: { label: string } | null; delivery_zones: { name: string } | null;
   order_items: { id: string; item_name: string; unit_price: string | number; quantity: number; customisations: Custom[]; notes: string | null }[];
@@ -30,12 +30,35 @@ async function OrderContent({ params }: { params: Promise<{ orderNumber: string 
   // Scoped to the signed-in customer: other people's order numbers look like "not found".
   const { data } = await createAdminClient()
     .from("orders")
-    .select("order_number, type, status, subtotal, delivery_fee, total, payment_method, payment_status, delivery_address, special_instructions, created_at, tables(label), delivery_zones(name), order_items(id, item_name, unit_price, quantity, customisations, notes)")
+    .select("id, order_number, type, status, subtotal, delivery_fee, total, payment_method, payment_status, delivery_address, special_instructions, created_at, tables(label), delivery_zones(name), order_items(id, item_name, unit_price, quantity, customisations, notes)")
     .eq("order_number", orderNumber)
     .eq("customer_id", me.id)
     .maybeSingle();
   if (!data) notFound();
   const o = data as unknown as OrderDetail;
+
+  // Rider details are shown once a rider has accepted the job (never before, and never for other customers' orders).
+  let rider: { full_name: string; phone: string | null } | null = null;
+  let deliveredAt: string | null = null;
+  if (o.type === "delivery") {
+    const { data: a } = await createAdminClient()
+      .from("delivery_assignments")
+      .select("status, delivered_at, employees(full_name, phone)")
+      .eq("order_id", o.id)
+      .in("status", ["accepted", "picked_up", "delivered"])
+      .order("assigned_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    const emp = (a as unknown as { employees: { full_name: string; phone: string | null } | null } | null)?.employees;
+    if (emp) rider = emp;
+    deliveredAt = (a as { delivered_at: string | null } | null)?.delivered_at ?? null;
+  }
+  const DELIVERY_TEXT: Record<string, string> = {
+    pending: "We have your order and will confirm it shortly.", received: "We are checking your order.",
+    confirmed: "Your order is confirmed and going to the kitchen.", preparing: "Your food is being prepared.",
+    ready: "Your order is ready and waiting for the rider.", out_for_delivery: "Your order is on its way.",
+    delivered: "Your order has been delivered. Enjoy!", completed: "Delivered. Thank you for ordering from Cafe 92.",
+  };
 
   const finished = o.status === "completed" || o.status === "cancelled" || o.status === "delivered";
 
@@ -55,7 +78,17 @@ async function OrderContent({ params }: { params: Promise<{ orderNumber: string 
           <StatusBadge status={o.status} />
         </div>
         {o.type === "delivery" ? (
-          <p className="mt-2 text-sm text-muted-foreground">{o.delivery_zones?.name}: {o.delivery_address}</p>
+          <>
+            <p className="mt-2 text-sm text-muted-foreground">{o.delivery_zones?.name}: {o.delivery_address}</p>
+            {DELIVERY_TEXT[o.status] && <p className="mt-2 font-medium" data-delivery-progress>{DELIVERY_TEXT[o.status]}</p>}
+            {rider && o.status !== "cancelled" && (
+              <p className="mt-1 text-sm" data-rider>
+                Your rider: <strong>{rider.full_name}</strong>
+                {rider.phone && <> · <a className="underline" href={`tel:${rider.phone}`}>{rider.phone}</a></>}
+              </p>
+            )}
+            {deliveredAt && <p className="mt-1 text-sm text-muted-foreground">Delivered at {dateFormat.format(new Date(deliveredAt))}</p>}
+          </>
         ) : (
           <p className="mt-2 text-sm text-muted-foreground">Table {o.tables?.label}</p>
         )}
