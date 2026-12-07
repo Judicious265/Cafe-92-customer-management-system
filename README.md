@@ -96,6 +96,22 @@ Run `supabase/migrations/009_delivery.sql` in the Supabase SQL editor (after 008
 - Create rider accounts like other staff (`supabase/create-staff.sql`, role `delivery`), and a `supervisor` account for the delivery board.
 - Cash collected by riders is not recorded yet; that arrives with finance in Phase 10. Notifications for assignments and deliveries are stored; sound and push alerts arrive in Phase 12.
 
+## Finance (Phase 10)
+
+Run `supabase/migrations/010_finance.sql` in the Supabase SQL editor (after 009).
+
+- **Payments** (`/staff/finance`, finance officers and managers): *To verify* (customers who say they have paid, with their reference), *Served, not yet paid* (so cash and late payments are chased), *Refund due* (cancelled after payment was confirmed), expenses, and the recent transaction history.
+- **Sales summary** (`/staff/finance/summary`): today, this week, this month; by payment method, dine-in versus delivery, and item category; delivery charges, discounts, refunds, waiting-for-payment, expenses, net after expenses, and gross profit for items that have a cost price.
+- **Sales means confirmed money.** Unpaid or unverified orders are never counted as sales.
+- **Electronic payments** (Airtel Money, TNM Mpamba, bank transfer) can only be confirmed with a transaction reference and a named verifier. The database refuses anything else, even a direct update. A reference can be used once per network. Cash needs no reference but still records who confirmed it.
+- Customers pay outside the site, then enter their reference on their order page ("I have paid"). The payment then shows as *waiting for us to check it*, never as paid, until finance confirms. A rejected payment goes back to the customer, who can send it again.
+- **Refunds** are approved by managers only; **expenses** recorded by finance wait for a manager's approval.
+- Nobody can edit payments, transactions, expenses or the audit log directly; every step goes through database functions that write a transaction row and an audit row. A future payment gateway can call the same `confirm_payment` function.
+- Payment instructions shown to customers come from the `payment_instructions` setting, for example:
+  `insert into restaurant_settings (key, value) values ('payment_instructions', '{"airtel_money":"Send to 099... (Cafe 92)","tnm_mpamba":"Send to 088... (Cafe 92)","bank_transfer":"Bank, account name, number"}');`
+  An admin screen for this arrives in Phase 11.
+- Completing an order is not blocked by payment status. Completed orders that are still unpaid appear under *Served, not yet paid*, so none are lost.
+
 ## Testing
 
 - `npm test` unit tests for phone, validation, tokens and the SMS client.

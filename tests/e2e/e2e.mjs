@@ -571,7 +571,7 @@ await step("staff area needs sign-in; bad passwords are refused", async () => {
   ok("wrong password gives a plain message", await visible(anon.page, "That email or password is not correct."));
   await staffSignIn(anon.page, "finance@cafe92.test", "Finance-Pass-2026");
   await anon.page.waitForURL(/\/staff$/, { timeout: 8000 }).catch(() => {});
-  ok("finance can sign in but has no order pages", await visible(anon.page, "Your dashboard is not available yet."));
+  ok("finance can sign in and sees payments, but no order pages", await visible(anon.page, "Sales summary") && (await anon.page.getByRole("link", { name: "Dine-in orders" }).count()) === 0);
   await anon.page.goto(`${BASE}/staff/waiter`);
   ok("finance is turned away from the waiter dashboard", await visible(anon.page, "You can’t open this page") && (await anon.page.getByText("Wanda").count()) === 0);
 });
@@ -851,6 +851,111 @@ await step("rider marks it delivered; supervisor completes it", async () => {
   ok("supervisor sees it under Delivered", await inCol(SUP.page, /Delivered, waiting/, firstOrderNumber));
   await act(SUP.page, firstOrderNumber, /Mark completed/);
   ok("order is completed", (await dstate()).order.status === "completed");
+});
+
+console.log("\nFinance: payments, expenses and the sales summary");
+let FIN, MGR;
+const payOfOrder = async (number) => { const s = await state(); const o = s.orders.find((x) => x.order_number === number); return s.payments.filter((p) => p.order_id === o.id).at(-1); };
+
+await step("customer says they have paid; a bad reference is refused", async () => {
+  await O.page.goto(`${BASE}/order/${firstOrderNumber}`);
+  ok("payment instructions are shown for an unpaid Airtel Money order", await visible(O.page, "How to pay with Airtel Money"));
+  await O.page.getByLabel("Transaction reference from your payment message").fill("12");
+  await O.page.getByRole("button", { name: "I have paid", exact: true }).click();
+  await sleep(600);
+  ok("a short reference is not accepted by the browser or the server", (await payOfOrder(firstOrderNumber)).status === "pending");
+  await O.page.getByLabel("Transaction reference from your payment message").fill("AM26.1206.445566");
+  await submit(O.page, "I have paid");
+  const p = await payOfOrder(firstOrderNumber);
+  ok("payment is awaiting verification, not paid", p.status === "awaiting_verification" && p.reference === "AM26.1206.445566");
+  await O.page.reload();
+  ok("customer is told it is being checked, and the order is not shown as paid", await visible(O.page, "are checking it") && await visible(O.page, "waiting for us to check your payment"));
+});
+
+await step("finance sees the reference, can reject it, the customer retries, finance confirms", async () => {
+  FIN = await newCtx("10.60.0.1");
+  await staffSignIn(FIN.page, "finance@cafe92.test", "Finance-Pass-2026");
+  await FIN.page.waitForURL(/\/staff$/, { timeout: 8000 }).catch(() => {});
+  await FIN.page.goto(`${BASE}/staff/finance`);
+  ok("payment is in the To verify list with its reference", await inCol(FIN.page, /To verify/, firstOrderNumber) && (await card(FIN.page, firstOrderNumber).innerText()).includes("AM26.1206.445566"));
+  await card(FIN.page, firstOrderNumber).getByText("Payment not found or wrong").click();
+  await card(FIN.page, firstOrderNumber).getByLabel(/Reason \(the customer can try again\)/).fill("Not on the Airtel statement");
+  await act(FIN.page, firstOrderNumber, /Reject payment/);
+  ok("rejected payment is closed", (await payOfOrder(firstOrderNumber)).status === "failed");
+  await O.page.reload();
+  ok("customer is asked to check and send it again", await visible(O.page, "We could not find that payment"));
+  await O.page.getByLabel("Transaction reference from your payment message").fill("AM26.1206.445566");
+  await submit(O.page, "I have paid");
+  ok("a second attempt is accepted", (await payOfOrder(firstOrderNumber)).status === "awaiting_verification");
+  await FIN.page.reload();
+  await card(FIN.page, firstOrderNumber).waitFor({ timeout: 10000 });
+  await act(FIN.page, firstOrderNumber, /Confirm payment/);
+  const p = await payOfOrder(firstOrderNumber);
+  ok("payment is verified with a verifier and the reference", p.status === "verified" && p.reference === "AM26.1206.445566" && !!p.verified_by);
+  await O.page.reload();
+  ok("customer sees the order as paid and no payment form", await visible(O.page, "· paid") && (await O.page.locator("[data-payment-box]").count()) === 0);
+  await FIN.page.reload();
+  ok("history lists the rejection and the confirmation", await visible(FIN.page, "Payment rejected", 8000) && await visible(FIN.page, "Payment confirmed", 8000));
+});
+
+await step("cash that was served but not recorded is chased, and cash needs no reference", async () => {
+  await FIN.page.goto(`${BASE}/staff/finance`);
+  ok("served cash order is under Served, not yet paid", await inCol(FIN.page, /Served, not yet paid/, mixedOrder));
+  await act(FIN.page, mixedOrder, /Confirm payment/);
+  const p = await payOfOrder(mixedOrder);
+  ok("cash confirmed without a reference", p.status === "verified" && p.method === "cash" && !p.reference);
+  await FIN.page.reload();
+  await sleep(800);
+  ok("it leaves the list", (await card(FIN.page, mixedOrder).count()) === 0);
+});
+
+await step("expenses need a manager's approval; finance cannot approve", async () => {
+  await FIN.page.goto(`${BASE}/staff/finance`);
+  await FIN.page.getByLabel("What was it for?").fill("Diesel for the generator");
+  await FIN.page.getByLabel("Category").fill("Fuel");
+  await FIN.page.getByLabel("Amount (MWK)").fill("5,000");
+  await submit(FIN.page, "Record expense");
+  await FIN.page.locator('[data-expense="Diesel for the generator"]').waitFor({ timeout: 10000 });
+  const row = FIN.page.locator('[data-expense="Diesel for the generator"]');
+  ok("expense is listed as awaiting approval", (await row.innerText()).includes("awaiting approval") && (await row.getByRole("button", { name: /Approve expense/ }).count()) === 0);
+  await FIN.page.getByLabel("What was it for?").fill("Bad amount test");
+  await FIN.page.getByLabel("Amount (MWK)").fill("abc");
+  await submit(FIN.page, "Record expense");
+  ok("an invalid amount is explained", await visible(FIN.page, "Enter a valid amount"));
+  MGR = await newCtx("10.60.0.2");
+  await staffSignIn(MGR.page, "manager@cafe92.test", "Manager-Pass-2026");
+  await MGR.page.waitForURL(/\/staff$/, { timeout: 8000 }).catch(() => {});
+  await MGR.page.goto(`${BASE}/staff/finance`);
+  const mrow = MGR.page.locator('[data-expense="Diesel for the generator"]');
+  await mrow.waitFor({ timeout: 10000 });
+  await mrow.getByRole("button", { name: /Approve expense/ }).click();
+  await sleep(1500);
+  ok("manager approves it", (await state()).expenses.some((e) => e.description === "Diesel for the generator" && e.approved_by));
+});
+
+await step("the sales summary counts confirmed money only", async () => {
+  await FIN.page.goto(`${BASE}/staff/finance/summary`);
+  await FIN.page.getByRole("heading", { name: "Sales", exact: true }).waitFor({ timeout: 10000 });
+  const text = await FIN.page.locator("main").innerText();
+  const verified = (await state()).payments.filter((p) => p.status === "verified");
+  const total = verified.reduce((n, p) => n + p.amount, 0);
+  const money = (n) => new Intl.NumberFormat("en-GB").format(n);
+  ok("confirmed total is shown", text.includes(money(total)), `${total} not in summary`);
+  ok("by payment method includes Airtel Money and Cash", text.includes("Airtel Money") && text.includes("Cash"));
+  ok("expenses are shown", text.includes("5,000"));
+  ok("unpaid orders are shown as waiting, not as sales", text.includes("Waiting for payment"));
+  await FIN.page.getByRole("link", { name: "This month" }).click();
+  ok("period switch works", await FIN.page.waitForURL(/range=month/, { timeout: 8000 }).then(() => true, () => false));
+});
+
+await step("other roles cannot open finance pages", async () => {
+  await W.page.goto(`${BASE}/staff/finance`);
+  ok("waiter cannot open payments", await visible(W.page, "You can’t open this page"));
+  await RID.page.goto(`${BASE}/staff/finance/summary`);
+  ok("rider cannot open the sales summary", await visible(RID.page, "You can’t open this page"));
+  await FIN.page.goto(`${BASE}/staff/delivery`);
+  ok("finance cannot open the delivery board", await visible(FIN.page, "You can’t open this page"));
+  await W.page.goto(`${BASE}/staff/waiter`);
 });
 
 console.log("\nBrowser health");

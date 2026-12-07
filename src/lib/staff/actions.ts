@@ -141,3 +141,60 @@ export async function riderUpdateAction(_prev: StaffFormState, fd: FormData): Pr
   revalidatePath("/staff/rider");
   return { ok: true };
 }
+
+const METHODS = new Set(["cash", "airtel_money", "tnm_mpamba", "bank_transfer"]);
+
+async function finance(
+  fn: string, args: Record<string, unknown>,
+): Promise<StaffFormState> {
+  if (!(await getStaff())) return { error: "Your session has ended. Please sign in again." };
+  const sb = await createClient();
+  const { error } = await sb.rpc(fn, args);
+  if (error) {
+    if (!error.message?.startsWith("C92: ")) console.error(`${fn} failed:`, error.message);
+    return { error: friendlyOrderError(error.message) };
+  }
+  revalidatePath("/staff/finance");
+  revalidatePath("/staff/finance/summary");
+  return { ok: true };
+}
+
+/** Finance: confirm a payment. Electronic payments need the transaction reference (the database insists). */
+export async function confirmPaymentAction(_prev: StaffFormState, fd: FormData): Promise<StaffFormState> {
+  const id = String(fd.get("paymentId") ?? "");
+  const method = String(fd.get("method") ?? "");
+  if (!UUID.test(id) || (method && !METHODS.has(method))) return { error: "That action is not valid." };
+  return finance("confirm_payment", {
+    p_payment: id, p_method: method || null,
+    p_reference: String(fd.get("reference") ?? "").trim() || null, p_note: String(fd.get("note") ?? "").trim() || null,
+  });
+}
+
+export async function rejectPaymentAction(_prev: StaffFormState, fd: FormData): Promise<StaffFormState> {
+  const id = String(fd.get("paymentId") ?? "");
+  if (!UUID.test(id)) return { error: "That action is not valid." };
+  return finance("reject_payment", { p_payment: id, p_reason: String(fd.get("reason") ?? "").trim() });
+}
+
+export async function refundPaymentAction(_prev: StaffFormState, fd: FormData): Promise<StaffFormState> {
+  const id = String(fd.get("paymentId") ?? "");
+  if (!UUID.test(id)) return { error: "That action is not valid." };
+  return finance("refund_payment", { p_payment: id, p_reason: String(fd.get("reason") ?? "").trim() });
+}
+
+export async function recordExpenseAction(_prev: StaffFormState, fd: FormData): Promise<StaffFormState> {
+  const amount = Number(String(fd.get("amount") ?? "").replace(/,/g, ""));
+  const date = String(fd.get("date") ?? "");
+  if (!Number.isFinite(amount) || amount <= 0) return { error: "Enter a valid amount." };
+  if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return { error: "Enter a valid date." };
+  return finance("record_expense", {
+    p_description: String(fd.get("description") ?? "").trim(), p_category: String(fd.get("category") ?? "").trim() || null,
+    p_amount: amount, p_incurred_on: date || null,
+  });
+}
+
+export async function approveExpenseAction(_prev: StaffFormState, fd: FormData): Promise<StaffFormState> {
+  const id = String(fd.get("expenseId") ?? "");
+  if (!UUID.test(id)) return { error: "That action is not valid." };
+  return finance("approve_expense", { p_expense: id });
+}

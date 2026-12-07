@@ -4,6 +4,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { AutoRefresh } from "@/components/common/auto-refresh";
 import { Button } from "@/components/ui/button";
+import { PaymentReferenceForm } from "@/components/order/payment-reference-form";
 import { StatusBadge, type OrderStatus } from "@/components/ui/status-badge";
 import { getCurrentCustomer } from "@/lib/auth/session";
 import { PAYMENT_LABELS, type PaymentMethod } from "@/lib/orders/checkout";
@@ -53,6 +54,17 @@ async function OrderContent({ params }: { params: Promise<{ orderNumber: string 
     if (emp) rider = emp;
     deliveredAt = (a as { delivered_at: string | null } | null)?.delivered_at ?? null;
   }
+  // Payment: what the customer still has to do, and how to pay (instructions are set by the restaurant).
+  const admin = createAdminClient();
+  const [{ data: pay }, { data: setting }] = await Promise.all([
+    admin.from("payments").select("status, reference").eq("order_id", o.id).order("created_at", { ascending: false }).limit(1).maybeSingle(),
+    admin.from("restaurant_settings").select("value").eq("key", "payment_instructions").maybeSingle(),
+  ]);
+  const payStatus = (pay as { status: string; reference: string | null } | null)?.status ?? o.payment_status;
+  const payRef = (pay as { reference: string | null } | null)?.reference ?? null;
+  const instructions = (setting as { value: Record<string, string> | null } | null)?.value?.[o.payment_method] ?? null;
+  const needsPayment = o.payment_method !== "cash" && o.status !== "cancelled" && ["pending", "awaiting_verification", "failed"].includes(payStatus);
+
   const DELIVERY_TEXT: Record<string, string> = {
     pending: "We have your order and will confirm it shortly.", received: "We are checking your order.",
     confirmed: "Your order is confirmed and going to the kitchen.", preparing: "Your food is being prepared.",
@@ -116,8 +128,18 @@ async function OrderContent({ params }: { params: Promise<{ orderNumber: string 
         </dl>
         <p className="mt-3 text-sm text-muted-foreground">
           Payment: {PAYMENT_LABELS[o.payment_method]} ·{" "}
-          {o.payment_status === "verified" ? "paid" : "not yet paid"}. {o.payment_method !== "cash" && "We will confirm electronic payments once we have verified them."}
+          {payStatus === "verified" ? "paid" : payStatus === "refunded" ? "refunded" : payStatus === "awaiting_verification" ? "waiting for us to check your payment" : "not yet paid"}.
         </p>
+        {needsPayment && (
+          <div className="mt-4 rounded-lg border border-border bg-background p-4" data-payment-box>
+            <h3 className="font-semibold">How to pay with {PAYMENT_LABELS[o.payment_method]}</h3>
+            <p className="mt-1 text-sm">{instructions ?? "Ask our staff for the payment number. Then send the payment and enter your reference below."}</p>
+            <p className="mt-1 text-sm">Amount: <strong>{formatMWK(o.total)}</strong>. Quote <span className="font-mono">{o.order_number}</span> if you can.</p>
+            {payStatus === "failed" && <p role="alert" className="mt-2 text-sm text-danger">We could not find that payment. Please check the reference and send it again.</p>}
+            {payStatus === "awaiting_verification" && <p className="mt-2 text-sm text-muted-foreground" data-awaiting>We have your reference <span className="font-mono">{payRef}</span> and are checking it.</p>}
+            <PaymentReferenceForm orderId={o.id} current={payStatus === "awaiting_verification" ? payRef : null} />
+          </div>
+        )}
       </section>
 
       <div className="flex flex-col gap-3 sm:flex-row">

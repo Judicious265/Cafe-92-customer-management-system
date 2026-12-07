@@ -762,6 +762,178 @@ await test("workload: the board counts each rider's live jobs", async () => {
   assert(riders.find((r) => r.name === "Rider Two").active_jobs >= 1, "workload not counted");
 });
 
+// --- Phase 10: finance --------------------------------------------------------------------
+console.log("Finance");
+const fo = await mkStaff("finance", "Fiona Finance");
+const mgr2 = await mkStaff("manager", "Manager Two");
+const cashOrder = (_t = "delivery", method = "cash") => place(base({ payment_method: method, items: [{ menu_item_id: rice.id, quantity: 1 }] }));
+const payOf = async (orderId) => (await db.query(`select * from payments where order_id = $1 order by created_at desc, id desc limit 1`, [orderId])).rows[0];
+const confirm = (pid, method = null, ref = null, note = null) => db.query(`select confirm_payment($1, $2::payment_method, $3, $4)`, [pid, method, ref, note]);
+const fboard = async (uid) => { let b; await asStaff(uid, async () => { b = (await db.query(`select finance_board() b`)).rows[0].b; }); return b; };
+const summary = async (uid, range = "today") => { let s; await asStaff(uid, async () => { s = (await db.query(`select finance_summary($1) s`, [range])).rows[0].s; }); return s; };
+const submitRef = (cust, order, ref) => db.query(`select submit_payment_reference($1, $2, $3)`, [cust, order, ref]);
+
+await test("cash: finance confirms without a reference; the order shows paid; trail is written", async () => {
+  const o = await cashOrder(); const p = await payOf(o.order_id);
+  assert(p.status === "pending", "should start pending");
+  await asStaff(fo, () => confirm(p.id));
+  const after = await payOf(o.order_id);
+  assert(after.status === "verified" && after.verified_by === fo && after.verified_at && after.reference === null, "payment not verified properly");
+  assert((await p6q(`select payment_status s from orders where id = $1`, [o.order_id])).s === "verified", "order not marked paid");
+  const tx = (await db.query(`select kind, amount from payment_transactions where payment_id = $1`, [p.id])).rows;
+  assert(tx.length === 1 && tx[0].kind === "charge" && Number(tx[0].amount) === Number(p.amount), "transaction row missing");
+  assert((await db.query(`select 1 from audit_logs where action = 'payment.confirmed' and entity_id = $1`, [p.id])).rows.length === 1, "no audit row");
+  await asStaff(fo, () => expectError(confirm(p.id), /already verified/, "double confirm"));
+});
+await test("electronic payments cannot be confirmed without a reference, and a reference works once", async () => {
+  const o = await cashOrder("delivery", "airtel_money"); const p = await payOf(o.order_id);
+  await asStaff(fo, () => expectError(confirm(p.id), /cannot be confirmed without it/, "no reference"));
+  await asStaff(fo, () => expectError(confirm(p.id, null, "12"), /cannot be confirmed without it/, "short reference"));
+  await asStaff(fo, () => expectError(confirm(p.id, null, "<script>x</script>"), /cannot be confirmed without it/, "bad characters"));
+  assert((await payOf(o.order_id)).status === "pending", "status changed on a failed confirm");
+  await asStaff(fo, () => confirm(p.id, null, "MP260101.1234.A12345", "Seen on the Airtel statement"));
+  const done = await payOf(o.order_id);
+  assert(done.status === "verified" && done.reference === "MP260101.1234.A12345" && done.verified_by === fo, "not verified");
+  const o2 = await cashOrder("delivery", "airtel_money"); const p2 = await payOf(o2.order_id);
+  await asStaff(fo, () => expectError(confirm(p2.id, null, "mp260101.1234.a12345"), /already linked/, "reused reference (case-insensitive)"));
+  await asStaff(fo, () => confirm(p2.id, "tnm_mpamba", "MP260101.1234.A12345"));  // same text, different network: a different transaction
+  assert((await payOf(o2.order_id)).method === "tnm_mpamba" && (await p6q(`select payment_method m from orders where id = $1`, [o2.order_id])).m === "tnm_mpamba", "actual method not recorded");
+});
+await test("the database refuses a verified electronic payment with no reference or verifier, even if forced", async () => {
+  const o = await cashOrder("delivery", "tnm_mpamba"); const p = await payOf(o.order_id);
+  await expectError(db.query(`update payments set status = 'verified' where id = $1`, [p.id]), /check constraint/, "forced verify");
+});
+await test("customer submits a reference: awaiting verification, finance is told, then finance confirms", async () => {
+  const o = await cashOrder("delivery", "airtel_money");
+  await expectError(submitRef(other.id, o.order_id, "ABC123456"), /Order not found/, "someone else's order");
+  await expectError(submitRef(buyer.id, o.order_id, "x"), /Enter the transaction reference/, "short");
+  await submitRef(buyer.id, o.order_id, "AM26.0101.998877");
+  assert((await payOf(o.order_id)).status === "awaiting_verification", "not awaiting");
+  assert((await p6q(`select payment_status s from orders where id = $1`, [o.order_id])).s === "awaiting_verification", "order status not synced");
+  const b = await fboard(fo);
+  assert(b.awaiting.some((a) => a.order_number === o.order_number && a.reference === "AM26.0101.998877"), "not in the verification queue");
+  assert((await db.query(`select 1 from notifications where order_id = $1 and kind = 'payment_confirmed' and payload->>'event' = 'awaiting_verification'`, [o.order_id])).rows.length === 1, "finance not notified");
+  const other2 = await cashOrder("delivery", "airtel_money");
+  await expectError(submitRef(buyer.id, other2.order_id, "am26.0101.998877"), /already been used/, "same reference on another order");
+  await asStaff(fo, () => confirm(b.awaiting.find((a) => a.order_number === o.order_number).payment_id));
+  assert((await payOf(o.order_id)).status === "verified", "not verified");
+  await expectError(submitRef(buyer.id, o.order_id, "ZZ99887766"), /already paid/, "paying twice");
+});
+await test("rejected payments return to the customer, who can submit again; the history keeps both", async () => {
+  const o = await cashOrder("delivery", "airtel_money");
+  await submitRef(buyer.id, o.order_id, "BAD-REF-000111");
+  const first = await payOf(o.order_id);
+  await asStaff(fo, () => expectError(db.query(`select reject_payment($1, '')`, [first.id]), /give a reason/, "no reason"));
+  await asStaff(fo, () => db.query(`select reject_payment($1, 'No such transaction on the statement')`, [first.id]));
+  assert((await payOf(o.order_id)).status === "failed", "not failed");
+  await submitRef(buyer.id, o.order_id, "BAD-REF-000111"); // the failed reference is free to use again
+  const second = await payOf(o.order_id);
+  assert(second.id !== first.id && second.status === "awaiting_verification", "no new payment row");
+  assert((await db.query(`select count(*)::int n from payment_transactions where payment_id = $1 and kind = 'rejected'`, [first.id])).rows[0].n === 1, "rejection not logged");
+  await asStaff(fo, () => confirm(second.id));
+  assert((await p6q(`select payment_status s from orders where id = $1`, [o.order_id])).s === "verified", "order not paid after the second attempt");
+});
+await test("cash orders cannot take a reference; cancelling an order closes open payments", async () => {
+  const c = await cashOrder();
+  await expectError(submitRef(buyer.id, c.order_id, "CASHREF123"), /paid in person/, "cash reference");
+  const o = await cashOrder("delivery", "airtel_money");
+  await submitRef(buyer.id, o.order_id, "CANCEL-REF-5566");
+  await asStaff(sup, () => adv(o.order_id, "received"));
+  await asStaff(sup, () => adv(o.order_id, "cancelled", "Customer asked to cancel"));
+  assert((await payOf(o.order_id)).status === "failed", "open payment not closed");
+  await expectError(submitRef(buyer.id, o.order_id, "ANOTHER-REF-77"), /cancelled/, "paying a cancelled order");
+});
+await test("refunds: managers only, only for confirmed payments, with a reason; cancelled-and-paid shows as refund due", async () => {
+  const o = await cashOrder(); const p = await payOf(o.order_id);
+  await asStaff(fo, () => confirm(p.id));
+  await asStaff(sup, () => adv(o.order_id, "received"));
+  await asStaff(sup, () => adv(o.order_id, "cancelled", "Out of stock"));
+  assert((await fboard(fo)).refund_due.some((r) => r.order_number === o.order_number), "refund due not shown");
+  await asStaff(fo, () => expectError(db.query(`select refund_payment($1, 'x')`, [p.id]), /Only a manager/, "finance refunding"));
+  await asStaff(mgr, () => expectError(db.query(`select refund_payment($1, '')`, [p.id]), /give a reason/, "no reason"));
+  await asStaff(mgr, () => db.query(`select refund_payment($1, 'Order cancelled after payment')`, [p.id]));
+  assert((await payOf(o.order_id)).status === "refunded" && (await p6q(`select payment_status s from orders where id = $1`, [o.order_id])).s === "refunded", "not refunded");
+  assert(!(await fboard(fo)).refund_due.some((r) => r.order_number === o.order_number), "still shown as due");
+  await asStaff(mgr, () => expectError(db.query(`select refund_payment($1, 'again')`, [p.id]), /Only a confirmed payment/, "double refund"));
+  const pending = await payOf((await cashOrder()).order_id);
+  await asStaff(mgr, () => expectError(db.query(`select refund_payment($1, 'x')`, [pending.id]), /Only a confirmed payment/, "refund unpaid"));
+});
+await test("nobody can touch payments directly; only finance reads them", async () => {
+  const o = await cashOrder(); const p = await payOf(o.order_id);
+  for (const [who, uid] of [["finance", fo], ["manager", mgr], ["waiter", w1], ["rider", r1], ["supervisor", sup]]) {
+    await asStaff(uid, async () => {
+      await expectError(db.query(`update payments set status = 'verified' where id = $1`, [p.id]).then((r) => { if (!r.affectedRows) throw new Error("no rows"); }), /no rows|permission|row-level/, who + " direct update");
+      await expectError(db.query(`delete from payment_transactions`).then((r) => { if (!r.affectedRows) throw new Error("no rows"); }), /no rows|permission|row-level/, who + " delete transactions");
+      await expectError(db.query(`insert into expenses (description, amount, recorded_by) values ('x', 1, $1)`, [uid]), /row-level|permission/, who + " direct expense");
+    });
+  }
+  for (const [who, uid] of [["waiter", w1], ["rider", r1], ["kitchen", kit], ["supervisor", sup]]) {
+    await asStaff(uid, async () => {
+      assert((await db.query(`select id from payments`)).rows.length === 0, who + " can read payments");
+      await expectError(db.query(`select confirm_payment($1)`, [p.id]), /cannot confirm payments/, who + " confirm");
+      await expectError(db.query(`select finance_board()`), /cannot open the finance page/, who + " board");
+    });
+  }
+  await asRole("anon", () => expectError(db.query(`select confirm_payment($1)`, [p.id]), /permission denied/, "anon confirm"));
+  await asRole("authenticated", () => expectError(submitRef(buyer.id, o.order_id, "ANYREF12345"), /permission denied/, "signed-in user calling the customer function"), fo);
+  await asStaff(fo, async () => { assert((await db.query(`select id from payments`)).rows.length > 0, "finance cannot read payments"); });
+});
+await test("expenses: validated, audited, manager approval", async () => {
+  const rec = (uid, d, c, a, on = null) => asStaff(uid, async () => (await db.query(`select record_expense($1, $2, $3, $4) id`, [d, c, a, on])).rows[0].id);
+  await expectError(rec(fo, "x", "Fuel", 100), /Describe the expense/, "short description");
+  await expectError(rec(fo, "Diesel for the generator", "Fuel", 0), /valid amount/, "zero");
+  await expectError(rec(fo, "Diesel for the generator", "Fuel", -5), /valid amount/, "negative");
+  await expectError(rec(fo, "Diesel for the generator", "Fuel", 1000, "2999-01-01"), /not in the future/, "future date");
+  await expectError(rec(w1, "Diesel for the generator", "Fuel", 1000), /cannot record expenses/, "waiter");
+  const e1 = await rec(fo, "Diesel for the generator", "Fuel", 45000);
+  assert((await p6q(`select approved_by from expenses where id = $1`, [e1])).approved_by === null, "finance expense should await approval");
+  const e2 = await rec(mgr, "Gas cylinder refill", "Kitchen", 30000);
+  assert((await p6q(`select approved_by from expenses where id = $1`, [e2])).approved_by === mgr, "manager expense should be approved");
+  await asStaff(fo, () => expectError(db.query(`select approve_expense($1)`, [e1]), /Only a manager/, "finance approving"));
+  await asStaff(mgr2, () => db.query(`select approve_expense($1)`, [e1]));
+  await asStaff(mgr2, () => expectError(db.query(`select approve_expense($1)`, [e1]), /already approved/, "double approval"));
+  assert((await db.query(`select count(*)::int n from audit_logs where action like 'expense.%'`)).rows[0].n === 3, "expense audit rows");
+  assert((await fboard(fo)).expenses.length >= 2, "expenses not listed");
+});
+await test("summary: sales count only confirmed money; splits by method, type, category; refunds, fees, expenses, profit", async () => {
+  const before = await summary(fo, "month");
+  const o = await place(base({ payment_method: "airtel_money", items: [{ menu_item_id: rice.id, quantity: 2 }] }));
+  const unpaid = await place(base({ items: [{ menu_item_id: rice.id, quantity: 1 }] }));
+  const mid = await summary(fo, "month");
+  assert(Number(mid.collected) === Number(before.collected), "unpaid or unverified orders must not count as sales");
+  assert(Number(mid.pending_amount) > Number(before.pending_amount) && mid.pending_count > before.pending_count, "pending not counted");
+  await asStaff(fo, async () => { await confirm((await payOf(o.order_id)).id, null, "SUMMARY-REF-0001"); });
+  const after = await summary(fo, "month");
+  const total = Number((await p6q(`select total from orders where id = $1`, [o.order_id])).total);
+  assert(Number(after.collected) - Number(before.collected) === total, `collected delta ${after.collected - before.collected} != ${total}`);
+  assert(Number(after.sales_today) >= total && Number(after.sales_week) >= Number(after.sales_today) && Number(after.sales_month) >= Number(after.sales_week), "period ordering");
+  assert(Number(after.by_method.airtel_money) - Number(before.by_method.airtel_money ?? 0) === total, "by method");
+  assert(Number(after.by_type.delivery) - Number(before.by_type.delivery ?? 0) === total, "by type");
+  assert(after.by_category.some((c) => c.category), "by category");
+  assert(Number(after.delivery_charges) - Number(before.delivery_charges) === Number((await p6q(`select delivery_fee f from orders where id = $1`, [o.order_id])).f), "delivery charges");
+  assert(Number(after.expenses) >= 75000 && after.expenses_unapproved === 0, "expenses " + after.expenses + " unapproved " + after.expenses_unapproved);
+  assert(Number(after.refunds) > 0, "refunds not summarised");
+  assert(Number(after.item_cost) >= 0 && Number(after.gross_profit) === Number(after.costed_item_sales) - Number(after.item_cost), "profit maths");
+  assert(Number(after.net_after_expenses) === Number(after.collected) - Number(after.refunds) - Number(after.expenses), "net maths");
+  await asStaff(mgr, async () => { assert((await db.query(`select finance_summary('today') s`)).rows[0].s.range === "today", "manager summary"); });
+  await asStaff(w1, () => expectError(db.query(`select finance_summary('today')`), /cannot open the finance summary/, "waiter summary"));
+  await asStaff(fo, () => expectError(db.query(`select finance_summary('year')`), /not valid/, "bad range"));
+  const q = await fboard(fo);
+  assert(q.upcoming_count >= 1, "upcoming payments count");
+  assert(!q.due.some((d) => d.order_number === unpaid.order_number), "an order still being prepared is not 'due' yet");
+});
+await test("served and completed orders with no payment appear as due, so nothing is lost", async () => {
+  const o = await confirmedDelivery(); let a;
+  await asStaff(sup, async () => { a = await assign(o.order_id, r1); });
+  await asStaff(kit, () => setSt(o.order_id, "kitchen", "ready"));
+  await asStaff(r1, async () => { await ride(a, "accept"); await ride(a, "picked_up"); await ride(a, "delivered"); });
+  await asStaff(sup, () => adv(o.order_id, "completed"));
+  const row = (await fboard(fo)).due.find((d) => d.order_number === o.order_number);
+  assert(row && row.order_status === "completed", "completed but unpaid order missing from the due list");
+  await asStaff(fo, () => confirm(row.payment_id));
+  assert(!(await fboard(fo)).due.some((d) => d.order_number === o.order_number), "still due after paying");
+});
+
 // --- Sample seed ------------------------------------------------------------------------
 console.log("Sample seed");
 await test("seed.sql runs, is repeatable, and the sample menu is orderable", async () => {

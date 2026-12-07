@@ -3,7 +3,7 @@ import http from "node:http";
 import { randomUUID } from "node:crypto";
 
 const T = { customers: [], customer_sessions: [], phone_otps: [], orders: [],
-  menu_categories: [], menu_items_public: [], menu_item_customisations: [], delivery_zones_public: [], tables: [], table_sessions: [], employees: [], order_status_history: [], delivery_assignments: [] };
+  menu_categories: [], menu_items_public: [], menu_item_customisations: [], delivery_zones_public: [], tables: [], table_sessions: [], employees: [], order_status_history: [], delivery_assignments: [], payments: [], payment_transactions: [], expenses: [], restaurant_settings: [], notifications: [] };
 
 // Seed data for the ordering flows. Real validation lives in SQL (place_order) and is tested by `npm run db:check`;
 // this stand-in only mirrors enough of it to exercise the web app end to end.
@@ -153,6 +153,7 @@ http.createServer(async (req, res) => {
     if (p_to === "cancelled" && !(p_note ?? "").trim()) return fail("C92: Please give a reason for cancelling.");
     T.order_status_history.push({ order_id: o.id, from_status: o.status, to_status: p_to, changed_by: u.id, note: p_note });
     o.status = p_to;
+    if (p_to === "cancelled") for (const pp of T.payments.filter((x) => x.order_id === o.id && ["pending", "awaiting_verification"].includes(x.status))) { pp.status = "failed"; o.payment_status = "failed"; }
     if (p_to === "served") for (const i of o.order_items ?? []) i.status = "served";
     if (u.role === "waiter" && !o.assigned_waiter_id) o.assigned_waiter_id = u.id;
     return json(res, 200, p_to);
@@ -282,6 +283,92 @@ http.createServer(async (req, res) => {
     return json(res, 200, step);
   }
 
+  // --- Finance (Phase 10) ---------------------------------------------------------
+  const FIN = ["confirm_payment", "reject_payment", "refund_payment", "record_expense", "approve_expense", "finance_board", "finance_summary", "submit_payment_reference"];
+  if (FIN.some((n) => path === `/rest/v1/rpc/${n}`)) {
+    const u = userFromAuth(req);
+    const fail = (m) => json(res, 400, { code: "P0001", message: m });
+    const a = JSON.parse(bodyText || "{}");
+    const fn = path.split("/").pop();
+    const canFin = u && ["finance", "manager"].includes(u.role);
+    const pay = (pid) => T.payments.find((p) => p.id === pid);
+    const ordOf = (p) => T.orders.find((o) => o.id === p.order_id);
+    const sync = (p) => { const o = ordOf(p); o.payment_status = p.status; o.payment_method = p.method; };
+    const refOk = (r) => r && r.length >= 6 && r.length <= 40 && /^[A-Za-z0-9._ -]+$/.test(r);
+    const taken = (p, ref) => T.payments.some((x) => x.id !== p.id && x.method === p.method && x.reference?.toLowerCase() === ref.toLowerCase() && ["awaiting_verification", "verified"].includes(x.status));
+    const tx = (p, kind, extra = {}) => T.payment_transactions.push({ payment_id: p.id, kind, amount: p.amount, created_at: new Date().toISOString(), ...extra });
+    if (fn === "submit_payment_reference") {
+      const o = T.orders.find((x) => x.id === a.p_order && x.customer_id === a.p_customer);
+      if (!o) return fail("C92: Order not found.");
+      if (o.payment_method === "cash") return fail("C92: Cash orders are paid in person.");
+      const ref = (a.p_reference ?? "").trim();
+      if (!refOk(ref)) return fail("C92: Enter the transaction reference from your payment message (6 to 40 letters and numbers).");
+      let p = T.payments.filter((x) => x.order_id === o.id).at(-1);
+      if (["verified", "refunded"].includes(p.status)) return fail("C92: This order is already paid.");
+      if (taken(p, ref)) return fail("C92: That reference has already been used. Please check it and try again.");
+      if (p.status === "failed") { p = { id: id(), order_id: o.id, method: o.payment_method, amount: o.total, status: "pending", reference: null, created_at: new Date().toISOString() }; T.payments.push(p); }
+      p.status = "awaiting_verification"; p.reference = ref; sync(p);
+      return json(res, 200, null);
+    }
+    if (fn === "finance_board") {
+      if (!canFin) return fail("C92: You cannot open the finance page.");
+      const row = (p) => { const o = ordOf(p); return { payment_id: p.id, order_number: o.order_number, method: p.method, amount: p.amount, reference: p.reference, order_status: o.status, type: o.type, customer: o.customer_nickname ?? "", submitted_at: p.created_at, created_at: o.created_at }; };
+      return json(res, 200, {
+        awaiting: T.payments.filter((p) => p.status === "awaiting_verification").map(row),
+        due: T.payments.filter((p) => p.status === "pending" && ["served", "delivered", "completed"].includes(ordOf(p).status)).map(row),
+        refund_due: T.payments.filter((p) => p.status === "verified" && ordOf(p).status === "cancelled").map(row),
+        recent: T.payment_transactions.slice().reverse().slice(0, 30).map((t) => { const p = pay(t.payment_id); return { kind: t.kind, amount: t.amount, method: p.method, order_number: ordOf(p).order_number, reference: p.reference, at: t.created_at }; }),
+        expenses: T.expenses.map((e) => ({ id: e.id, description: e.description, category: e.category, amount: e.amount, incurred_on: e.incurred_on, approved: !!e.approved_by, recorded_by: T.employees.find((x) => x.id === e.recorded_by)?.full_name })),
+        upcoming_count: 0 });
+    }
+    if (fn === "finance_summary") {
+      if (!canFin) return fail("C92: You cannot open the finance summary.");
+      const ver = T.payments.filter((p) => p.status === "verified");
+      const sum = (l) => l.reduce((n, p) => n + p.amount, 0);
+      const by = (key) => Object.fromEntries([...new Set(ver.map(key))].map((k) => [k, sum(ver.filter((p) => key(p) === k))]));
+      const exp = T.expenses.reduce((n, e) => n + e.amount, 0);
+      return json(res, 200, { range: a.p_range, sales_today: sum(ver), sales_week: sum(ver), sales_month: sum(ver), collected: sum(ver), payments: ver.length,
+        by_method: by((p) => p.method), by_type: by((p) => ordOf(p).type), by_category: [{ category: "Mains", amount: sum(ver) }],
+        delivery_charges: 0, discounts: 0, refunds: T.payment_transactions.filter((t) => t.kind === "refund").reduce((n, t) => n + t.amount, 0),
+        pending_amount: sum(T.payments.filter((p) => ["pending", "awaiting_verification"].includes(p.status))), pending_count: T.payments.filter((p) => ["pending", "awaiting_verification"].includes(p.status)).length,
+        expenses: exp, expenses_unapproved: T.expenses.filter((e) => !e.approved_by).length, item_sales: sum(ver), costed_item_sales: 0, item_cost: 0, gross_profit: 0, net_after_expenses: sum(ver) - exp });
+    }
+    if (fn === "record_expense") {
+      if (!canFin) return fail("C92: You cannot record expenses.");
+      if (!a.p_description || a.p_description.length < 3) return fail("C92: Describe the expense (3 to 200 characters).");
+      if (!(a.p_amount > 0)) return fail("C92: Enter a valid amount.");
+      T.expenses.push({ id: id(), description: a.p_description, category: a.p_category, amount: a.p_amount, recorded_by: u.id, approved_by: u.role === "manager" ? u.id : null, incurred_on: a.p_incurred_on ?? new Date().toISOString().slice(0, 10) });
+      return json(res, 200, T.expenses.at(-1).id);
+    }
+    if (fn === "approve_expense") {
+      if (u?.role !== "manager") return fail("C92: Only a manager can approve expenses.");
+      const e = T.expenses.find((x) => x.id === a.p_expense); if (!e) return fail("C92: Expense not found.");
+      if (e.approved_by) return fail("C92: This expense is already approved.");
+      e.approved_by = u.id; return json(res, 200, null);
+    }
+    if (!canFin) return fail(fn === "confirm_payment" ? "C92: You cannot confirm payments." : fn === "reject_payment" ? "C92: You cannot reject payments." : "C92: Only a manager can approve refunds.");
+    const p = pay(a.p_payment); if (!p) return fail("C92: Payment not found.");
+    if (fn === "confirm_payment") {
+      if (!["pending", "awaiting_verification"].includes(p.status)) return fail(`C92: This payment is already ${p.status}.`);
+      const method = a.p_method ?? p.method;
+      let ref = method === "cash" ? null : ((a.p_reference ?? "").trim() || p.reference);
+      if (method !== "cash" && !refOk(ref)) return fail("C92: Enter the transaction reference from the payment message or bank statement. Electronic payments cannot be confirmed without it.");
+      p.method = method; if (taken(p, ref ?? "\u0000")) return fail("C92: That reference is already linked to another payment.");
+      Object.assign(p, { method, reference: ref, status: "verified", verified_by: u.id, verified_at: new Date().toISOString() }); sync(p); tx(p, "charge"); return json(res, 200, null);
+    }
+    if (fn === "reject_payment") {
+      if (!(a.p_reason ?? "").trim()) return fail("C92: Please give a reason.");
+      if (!["pending", "awaiting_verification"].includes(p.status)) return fail(`C92: This payment is already ${p.status}.`);
+      p.status = "failed"; p.note = a.p_reason; sync(p); tx(p, "rejected"); return json(res, 200, null);
+    }
+    if (fn === "refund_payment") {
+      if (u.role !== "manager") return fail("C92: Only a manager can approve refunds.");
+      if (!(a.p_reason ?? "").trim()) return fail("C92: Please give a reason for the refund.");
+      if (p.status !== "verified") return fail("C92: Only a confirmed payment can be refunded.");
+      p.status = "refunded"; sync(p); tx(p, "refund"); return json(res, 200, null);
+    }
+  }
+
   // --- RPC ------------------------------------------------------------------------
   if (path === "/rest/v1/rpc/hit_rate_limit") {
     const { p_key, p_limit, p_window_seconds } = JSON.parse(bodyText);
@@ -337,6 +424,7 @@ http.createServer(async (req, res) => {
       delivery_phone: p.delivery_phone ?? null, special_instructions: p.special_instructions, age_confirmed: alcohol && p.age_confirmed,
       table_id, table_session_id, delivery_zone_id, assigned_waiter_id: null, customer_nickname: customer.nickname, order_items, created_at: new Date().toISOString() };
     T.orders.push(order);
+    T.payments.push({ id: id(), order_id: order.id, method: order.payment_method, amount: order.total, status: "pending", reference: null, created_at: new Date().toISOString(), verified_at: null });
     return json(res, 200, { order_id: order.id, order_number: order.order_number, total: order.total, replayed: false });
   }
 

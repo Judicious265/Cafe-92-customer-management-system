@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { staffLogoutAction } from "@/lib/staff/actions";
-import { BAR_ROLES, DELIVERY_ADMIN_ROLES, KITCHEN_ROLES, RIDER_ROLES, ROLE_LABELS, TABLE_ADMIN_ROLES, WAITER_ROLES, type Staff } from "@/lib/staff/session";
+import { BAR_ROLES, DELIVERY_ADMIN_ROLES, FINANCE_ROLES, KITCHEN_ROLES, RIDER_ROLES, ROLE_LABELS, TABLE_ADMIN_ROLES, WAITER_ROLES, type Staff } from "@/lib/staff/session";
 
 export function StaffHeader({ staff }: { staff: Staff }) {
   return (
@@ -13,6 +13,7 @@ export function StaffHeader({ staff }: { staff: Staff }) {
           {KITCHEN_ROLES.includes(staff.role) && <Link href="/staff/kitchen" className="underline-offset-4 hover:underline">Kitchen</Link>}
           {BAR_ROLES.includes(staff.role) && <Link href="/staff/bar" className="underline-offset-4 hover:underline">Bar</Link>}
           {DELIVERY_ADMIN_ROLES.includes(staff.role) && <Link href="/staff/delivery" className="underline-offset-4 hover:underline">Deliveries</Link>}
+          {FINANCE_ROLES.includes(staff.role) && <><Link href="/staff/finance" className="underline-offset-4 hover:underline">Payments</Link><Link href="/staff/finance/summary" className="underline-offset-4 hover:underline">Sales summary</Link></>}
           {RIDER_ROLES.includes(staff.role) && <Link href="/staff/rider" className="underline-offset-4 hover:underline">My deliveries</Link>}
           {TABLE_ADMIN_ROLES.includes(staff.role) && <Link href="/staff/tables" className="underline-offset-4 hover:underline">Table QR codes</Link>}
         </nav>
