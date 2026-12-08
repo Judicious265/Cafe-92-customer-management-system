@@ -16,7 +16,7 @@ const db = new PGlite({ extensions: { pgcrypto } });
 await db.exec(`
   create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;
   create schema auth;
-  create table auth.users (id uuid primary key default gen_random_uuid());
+  create table auth.users (id uuid primary key default gen_random_uuid(), email text, last_sign_in_at timestamptz);
   create function auth.uid() returns uuid language sql stable as
     $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
   create schema storage;
@@ -212,11 +212,11 @@ await test("testimonial view exposes only featured, named comments and no custom
   });
 });
 
-await db.exec(`insert into restaurant_settings (key, value) values ('internal_secret', '"x"'), ('social_links', '{}') on conflict (key) do nothing`);
+await db.exec(`insert into restaurant_settings (key, value) values ('payment_instructions', '{"airtel_money":"x"}'), ('social_links', '{}') on conflict (key) do nothing`);
 await test("anon reads only whitelisted settings keys", async () => {
   await asRole("anon", async () => {
     const keys = (await db.query(`select key from restaurant_settings`)).rows.map((r) => r.key);
-    assert(!keys.includes("internal_secret"), "non-public key visible");
+    assert(!keys.includes("payment_instructions"), "non-public key visible");
     assert(keys.includes("theme") && keys.includes("alcohol_notice"), `public keys missing: ${keys}`);
   });
 });
@@ -932,6 +932,211 @@ await test("served and completed orders with no payment appear as due, so nothin
   assert(row && row.order_status === "completed", "completed but unpaid order missing from the due list");
   await asStaff(fo, () => confirm(row.payment_id));
   assert(!(await fboard(fo)).due.some((d) => d.order_number === o.order_number), "still due after paying");
+});
+
+// --- Phase 11: administration and management ---------------------------------------------------
+console.log("Administration and management");
+const admin2 = await mkStaff("admin", "Admin Two");
+const auditCount = async (where, args = []) => (await db.query(`select count(*)::int n from audit_logs where ${where}`, args)).rows[0].n;
+const q1 = (sql, args = []) => db.query(sql, args);
+
+await test("configuration changes are audited automatically, with the actor", async () => {
+  let catId;
+  await asStaff(adminUser, async () => {
+    catId = (await q1(`insert into menu_categories (name, station) values ('Phase11 Desserts','kitchen') returning id`)).rows[0].id;
+    await q1(`update menu_categories set name = 'Phase11 Sweets' where id = $1`, [catId]);
+    await q1(`insert into restaurant_settings (key, value) values ('alcohol_notice', '"Not sold to under 18s"') on conflict (key) do update set value = excluded.value`);
+    await q1(`insert into delivery_zones (name) values ('Phase11 Area') returning id`);
+  });
+  const rows = (await q1(`select action, actor_id, before, after from audit_logs where entity = 'menu_categories' and entity_id = $1 order by id`, [catId])).rows;
+  assert(rows.length === 2 && rows[0].action === "config.insert" && rows[1].action === "config.update", "category audit rows: " + rows.map((r) => r.action));
+  assert(rows.every((r) => r.actor_id === adminUser), "actor not recorded");
+  assert(rows[1].before.name === "Phase11 Desserts" && rows[1].after.name === "Phase11 Sweets", "before/after missing");
+  assert(await auditCount(`entity = 'restaurant_settings' and entity_id = 'alcohol_notice'`) >= 1, "setting change not audited");
+  assert(await auditCount(`entity = 'delivery_zones' and after->>'name' = 'Phase11 Area'`) === 1, "zone not audited");
+  await asStaff(adminUser, async () => { await q1(`update menu_categories set name = 'Phase11 Sweets' where id = $1`, [catId]); });
+  assert(await auditCount(`entity = 'menu_categories' and entity_id = $1`, [catId]) === 2, "a no-op update must not be logged");
+  const t = await p6q(`insert into tables (label) values ('P11-T1') returning id`);
+  assert((await q1(`select after from audit_logs where entity = 'tables' and entity_id = $1`, [t.id])).rows[0].after.qr_token === undefined, "QR token leaked into the audit log");
+});
+await test("the audit log is read-only and visible only to admins", async () => {
+  for (const [who, uid] of [["manager", mgr], ["finance", fo], ["waiter", w1]]) {
+    await asStaff(uid, async () => {
+      assert((await q1(`select id from audit_logs`)).rows.length === 0, who + " can read the audit log");
+      await expectError(q1(`select admin_audit()`), /cannot open the audit log/, who + " viewer");
+    });
+  }
+  await asStaff(adminUser, async () => {
+    assert((await q1(`select id from audit_logs limit 1`)).rows.length === 1, "admin cannot read");
+    const r = await q1(`update audit_logs set action = 'x'`); assert(r.affectedRows === 0, "admin edited the audit log");
+    const d = await q1(`delete from audit_logs`); assert(d.affectedRows === 0, "admin deleted audit rows");
+    const a = (await q1(`select admin_audit('config.', 5) a`)).rows[0].a;
+    assert(a.length === 5 && a[0].actor && a[0].id > a[1].id, "viewer output");
+  });
+});
+await test("only admins reach the admin tables; staff and anonymous users cannot change configuration", async () => {
+  for (const [who, uid] of [["manager", mgr], ["waiter", w1], ["supervisor", sup], ["finance", fo], ["kitchen", kit]]) {
+    await asStaff(uid, async () => {
+      await expectError(q1(`insert into menu_categories (name, station) values ('x','kitchen')`), /row-level security/, who + " category");
+      await expectError(q1(`insert into delivery_zones (name) values ('x')`), /row-level security/, who + " zone");
+      await expectError(q1(`insert into restaurant_settings (key, value) values ('alcohol_notice','"x"') on conflict (key) do update set value = excluded.value`), /row-level security/, who + " settings");
+      await expectError(q1(`insert into promotional_banners (image_url) values ('http://x/y.jpg')`), /row-level security/, who + " banner");
+      await expectError(q1(`select admin_list_employees()`), /cannot manage staff accounts/, who + " staff list");
+      await expectError(q1(`select admin_list_customers()`), /cannot manage customer accounts/, who + " customers");
+    });
+  }
+  await asRole("anon", async () => {
+    await expectError(q1(`insert into menu_categories (name, station) values ('x','kitchen')`), /permission denied|row-level/, "anon");
+    await expectError(q1(`select admin_list_employees()`), /permission denied/, "anon staff list");
+  });
+});
+await test("settings are validated: known keys, right shapes, sensible limits", async () => {
+  const set = (k, v) => asStaff(adminUser, () => q1(`insert into restaurant_settings (key, value) values ($1, $2::jsonb) on conflict (key) do update set value = excluded.value`, [k, JSON.stringify(v)]));
+  await expectError(set("nonsense", "x"), /Unknown setting/, "unknown key");
+  await expectError(set("dine_in_payment_timing", "whenever"), /Payment timing/, "bad timing");
+  await set("dine_in_payment_timing", "before_meal"); await set("dine_in_payment_timing", "after_meal");
+  await expectError(set("alcohol_notice", 5), /alcohol notice/, "alcohol notice type");
+  await expectError(set("payment_instructions", { paypal: "x" }), /Unknown payment method/, "unknown method");
+  await expectError(set("payment_instructions", { airtel_money: "x".repeat(401) }), /short text/, "too long");
+  await set("payment_instructions", { airtel_money: "Send to 0991 000 000 (Cafe 92)" });
+  await expectError(set("delay_thresholds", { preparing: 0 }), /between 1 and 600/, "zero minutes");
+  await expectError(set("delay_thresholds", { cooking: 10 }), /between 1 and 600/, "unknown stage");
+  await set("delay_thresholds", { preparing: 30 });
+  const row = await p6q(`select updated_by, updated_at from restaurant_settings where key = 'delay_thresholds'`);
+  assert(row.updated_by === adminUser && row.updated_at, "updated_by not recorded");
+});
+await test("employee accounts: list, edit, validate, deactivate; no self-lockout; the last admin stays", async () => {
+  await asStaff(adminUser, async () => {
+    const list = (await q1(`select admin_list_employees() l`)).rows[0].l;
+    assert(list.some((e) => e.id === w1 && e.role === "waiter" && e.active), "waiter not listed");
+    await expectError(q1(`select admin_set_employee($1, 'waiter', true, 'Admin', null)`, [adminUser]), /cannot change your own role/, "demote self");
+    await expectError(q1(`select admin_set_employee($1, 'admin', false, 'Admin', null)`, [adminUser]), /cannot change your own role/, "deactivate self");
+    await expectError(q1(`select admin_set_employee($1, 'nonsense', true, 'Waiter One', null)`, [w1]), /valid role/, "bad role");
+    await expectError(q1(`select admin_set_employee($1, 'waiter', true, 'W', null)`, [w1]), /full name/, "short name");
+    await expectError(q1(`select admin_set_employee($1, 'waiter', true, 'Waiter One', '0991000000')`, [w1]), /\+265/, "bad phone");
+    await q1(`select admin_set_employee($1, 'supervisor', true, 'Waiter One', '+265991234567')`, [w1]);
+    const e = (await q1(`select r.code, e.phone from employees e join roles r on r.id = e.role_id where e.id = $1`, [w1])).rows[0];
+    assert(e.code === "supervisor" && e.phone === "+265991234567", "role not changed");
+    await q1(`select admin_set_employee($1, 'waiter', true, 'Waiter One', null)`, [w1]);
+    await q1(`select admin_set_employee($1, 'waiter', false, 'Waiter One', null)`, [w1]);
+  });
+  await asStaff(w1, async () => { assert((await q1(`select current_role_code() r`)).rows[0].r === null, "deactivated employee keeps a role"); });
+  await asStaff(adminUser, () => q1(`select admin_set_employee($1, 'waiter', true, 'Waiter One', null)`, [w1]));
+  assert(await auditCount(`entity = 'employees' and entity_id = $1`, [w1]) >= 4, "employee changes not audited");
+  // A person with account-management rights but no admin role cannot remove the last active admin.
+  await db.query(`insert into roles (code, name) values ('hr','People') on conflict do nothing`);
+  await db.query(`insert into role_permissions (role_id, permission_id) select r.id, p.id from roles r, permissions p where r.code = 'hr' and p.code = 'admin.users' on conflict do nothing`);
+  const hr = await mkStaff("hr", "HR");
+  await asStaff(hr, async () => {
+    await q1(`select admin_set_employee($1, 'manager', true, 'Admin Two', null)`, [admin2]);
+    await expectError(q1(`select admin_set_employee($1, 'manager', true, 'Admin', null)`, [adminUser]), /at least one active administrator/, "last admin");
+    await expectError(q1(`select admin_set_employee($1, 'admin', false, 'Admin', null)`, [adminUser]), /at least one active administrator/, "deactivate last admin");
+  });
+  await db.query(`update employees set role_id = (select id from roles where code = 'admin') where id = $1`, [admin2]);
+});
+await test("service-role employee creation is audited with the acting admin, and refuses non-admins", async () => {
+  const u = (await q1(`insert into auth.users (email) values ('new.hire@cafe92.test') returning id`)).rows[0].id;
+  await asRole("service_role", () => expectError(q1(`select admin_create_employee($1, $2, 'New Hire', '+265991234567', 'waiter')`, [w1, u]), /cannot manage staff accounts/, "waiter as actor"));
+  await asRole("service_role", () => expectError(q1(`select admin_create_employee($1, $2, 'New Hire', null, 'nonsense')`, [adminUser, u]), /valid role/, "bad role"));
+  await asRole("service_role", () => q1(`select admin_create_employee($1, $2, 'New Hire', '+265991234567', 'waiter')`, [adminUser, u]));
+  const e = (await q1(`select e.full_name, r.code from employees e join roles r on r.id = e.role_id where e.id = $1`, [u])).rows[0];
+  assert(e.full_name === "New Hire" && e.code === "waiter", "employee not created");
+  assert((await q1(`select actor_id from audit_logs where entity = 'employees' and entity_id = $1`, [u])).rows[0].actor_id === adminUser, "creator not recorded");
+  await asStaff(adminUser, () => expectError(q1(`select admin_create_employee($1, $2, 'X Y', null, 'waiter')`, [adminUser, u]), /permission denied/, "from a browser session"));
+  const list = await asStaff(adminUser, async () => (await q1(`select admin_list_employees() l`)).rows[0].l);
+});
+await test("the built-in roles and the administrator's own permissions cannot be removed", async () => {
+  await asStaff(adminUser, async () => {
+    await expectError(q1(`delete from roles where code = 'waiter'`), /built-in roles/, "delete waiter role");
+    await expectError(q1(`update roles set code = 'boss' where code = 'manager'`), /built-in roles/, "rename role");
+    await expectError(q1(`delete from role_permissions where role_id = (select id from roles where code = 'admin') and permission_id = (select id from permissions where code = 'admin.users')`), /must keep/, "remove admin.users");
+    await expectError(q1(`delete from role_permissions where role_id = (select id from roles where code = 'admin') and permission_id = (select id from permissions where code = 'admin.audit')`), /must keep/, "remove admin.audit");
+    await q1(`insert into roles (code, name) values ('cashier','Cashier')`);
+    await q1(`insert into role_permissions (role_id, permission_id) select r.id, p.id from roles r, permissions p where r.code = 'cashier' and p.code = 'orders.read'`);
+    await q1(`delete from role_permissions where role_id = (select id from roles where code = 'cashier')`);
+    await q1(`delete from roles where code = 'cashier'`);
+  });
+});
+await test("customer accounts: searchable, phone masked, no credentials; unlock is audited", async () => {
+  await db.query(`update customers set failed_attempts = 5, locked_until = now() + interval '1 hour' where id = $1`, [buyer.id]);
+  await asStaff(adminUser, async () => {
+    const all = (await q1(`select admin_list_customers('p6buyer') l`)).rows[0].l;
+    assert(all.length === 1 && all[0].nickname === "p6buyer" && all[0].locked === true, "search or lock flag");
+    assert(all[0].phone === "+2659•••••001" && !JSON.stringify(all).includes("credential") && !JSON.stringify(all).includes("991000001"), "phone not masked: " + all[0].phone);
+    assert(all[0].orders >= 1, "order count");
+    assert((await q1(`select admin_list_customers('zzzz-none') l`)).rows[0].l.length === 0, "empty search");
+    assert((await q1(`select admin_list_customers('%') l`)).rows[0].l.length >= 0, "wildcards are not special");
+    await q1(`select admin_unlock_customer($1)`, [buyer.id]);
+    await expectError(q1(`select admin_unlock_customer($1)`, ["00000000-0000-0000-0000-000000000000"]), /Customer not found/, "unknown");
+  });
+  const c = await p6q(`select failed_attempts, locked_until from customers where id = $1`, [buyer.id]);
+  assert(c.failed_attempts === 0 && c.locked_until === null, "not unlocked");
+  assert(await auditCount(`action = 'customer.unlocked' and entity_id = $1`, [buyer.id]) === 1, "unlock not audited");
+});
+await test("reassigning a dine-in order: supervisors and managers only, to an active waiter, notified and audited", async () => {
+  const o = await dine();
+  await asStaff(sup, async () => {
+    await q1(`select reassign_order($1, $2)`, [o.order_id, w2]);
+    await expectError(q1(`select reassign_order($1, $2)`, [o.order_id, w2]), /already has the order/, "same waiter");
+    await expectError(q1(`select reassign_order($1, $2)`, [o.order_id, kit]), /not an active waiter/, "kitchen as waiter");
+  });
+  assert((await p6q(`select assigned_waiter_id a from orders where id = $1`, [o.order_id])).a === w2, "not reassigned");
+  assert((await q1(`select 1 from notifications where order_id = $1 and target_employee_id = $2 and payload->>'event' = 'reassigned'`, [o.order_id, w2])).rows.length === 1, "waiter not told");
+  assert(await auditCount(`action = 'order.reassigned' and entity_id = $1`, [o.order_id]) === 1, "not audited");
+  await asStaff(w1, () => expectError(q1(`select reassign_order($1, $2)`, [o.order_id, w1]), /cannot reassign orders/, "waiter"));
+  const del = await confirmedDelivery();
+  await asStaff(sup, () => expectError(q1(`select reassign_order($1, $2)`, [del.order_id, w2]), /Dine-in order not found/, "delivery order"));
+});
+await test("feedback: only for arrived orders, once each, complaints flagged, handled with a note", async () => {
+  const o = await dine();
+  const send = (cust, ord, rating, text) => q1(`select submit_feedback($1, $2, $3, $4)`, [cust, ord, rating, text]);
+  await asRole("service_role", async () => {
+    await expectError(send(buyer.id, o.order_id, 5, "great"), /once your order has arrived/, "too early");
+  });
+  await db.query(`set session_replication_role = replica`); await db.query(`update orders set status = 'served' where id = $1`, [o.order_id]); await db.query(`set session_replication_role = origin`);
+  await asRole("service_role", async () => {
+    await expectError(send(other.id, o.order_id, 5, "x"), /Order not found/, "someone else's order");
+    await expectError(send(buyer.id, o.order_id, 9, "x"), /rating from 1 to 5/, "bad rating");
+    await expectError(send(buyer.id, o.order_id, 3, "x".repeat(501)), /too long/, "long comment");
+    await send(buyer.id, o.order_id, 1, "Cold food and a long wait");
+    await expectError(send(buyer.id, o.order_id, 5, "again"), /already sent feedback/, "twice");
+  });
+  await asRole("authenticated", () => expectError(send(buyer.id, o.order_id, 5, "x"), /permission denied/, "browser"), fo);
+  let fid;
+  await asStaff(sup, async () => {
+    const ov = (await q1(`select ops_overview() o`)).rows[0].o;
+    const c = ov.complaints.find((x) => x.order_number === o.order_number);
+    assert(c && !c.handled && c.rating === 1 && ov.feedback.complaints >= 1, "complaint missing from overview");
+    fid = c.id;
+    await expectError(q1(`select handle_feedback($1, '')`, [fid]), /Write what was done/, "no note");
+    await q1(`select handle_feedback($1, 'Called the customer and offered a free drink')`, [fid]);
+    await expectError(q1(`select handle_feedback($1, 'again')`, [fid]), /already handled/, "twice");
+  });
+  await asStaff(w1, () => expectError(q1(`select handle_feedback($1, 'x')`, [fid]), /cannot handle feedback/, "waiter"));
+  await asStaff(w1, async () => assert((await q1(`select id from customer_feedback`)).rows.length === 0, "waiter reads feedback"));
+  await asStaff(sup, async () => {
+    const r = await q1(`update customer_feedback set handling_note = 'x'`); assert(r.affectedRows === 0, "direct feedback edit");
+  });
+});
+await test("operations overview: delayed orders, waiters, stations, deliveries and activity; limits are configurable", async () => {
+  const stuck = await dine();
+  await asStaff(w1, () => adv(stuck.order_id, "received"));
+  await db.query(`set session_replication_role = replica`);
+  await db.query(`update order_status_history set changed_at = now() - interval '12 minutes' where order_id = $1 and to_status = 'received'`, [stuck.order_id]);
+  await db.query(`set session_replication_role = origin`);
+  const ov = async (uid = sup) => { let o; await asStaff(uid, async () => { o = (await q1(`select ops_overview() o`)).rows[0].o; }); return o; };
+  let o = await ov();
+  const d = o.delayed.find((x) => x.order_number === stuck.order_number);
+  assert(d && d.status === "received" && d.minutes >= 12 && d.limit === 5, "delayed order missing: " + JSON.stringify(d));
+  assert(o.counts.received >= 1 && Array.isArray(o.waiters) && o.waiters.some((w) => w.name === "Waiter One"), "counts or waiters");
+  assert(o.deliveries.active >= 0 && o.deliveries.unassigned >= 0 && Array.isArray(o.activity) && o.activity.length > 0 && o.activity[0].by !== undefined, "deliveries or activity");
+  await asStaff(adminUser, () => q1(`insert into restaurant_settings (key, value) values ('delay_thresholds', '{"received":30}') on conflict (key) do update set value = excluded.value`));
+  o = await ov(mgr);
+  assert(!o.delayed.some((x) => x.order_number === stuck.order_number) && o.thresholds.received === 30 && o.thresholds.preparing >= 1, "threshold setting ignored");
+  for (const [who, uid] of [["waiter", w1], ["finance", fo], ["kitchen", kit], ["rider", r1]]) {
+    await asStaff(uid, () => expectError(q1(`select ops_overview()`), /cannot open the operations overview/, who));
+  }
+  await asRole("anon", () => expectError(q1(`select ops_overview()`), /permission denied/, "anon"));
 });
 
 // --- Sample seed ------------------------------------------------------------------------

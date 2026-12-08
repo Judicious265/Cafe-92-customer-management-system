@@ -61,3 +61,29 @@ export async function submitPaymentReferenceAction(_prev: PaymentRefState, fd: F
   revalidatePath(`/order`, "layout");
   return { ok: true };
 }
+
+export type FeedbackState = { error?: string; ok?: boolean };
+
+/** The customer rates a finished order. One rating per order; a low rating is raised as a complaint. */
+export async function submitFeedbackAction(_prev: FeedbackState, fd: FormData): Promise<FeedbackState> {
+  const me = await getCurrentCustomer();
+  if (!me) return { error: "Your session has ended. Please sign in again." };
+  const orderId = String(fd.get("orderId") ?? "");
+  const rating = Number(fd.get("rating"));
+  const comment = String(fd.get("comment") ?? "").trim();
+  if (!/^[0-9a-f-]{36}$/i.test(orderId)) return { error: "That request is not valid." };
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5) return { error: "Please choose a rating from 1 to 5." };
+  if (comment.length > 500) return { error: "Please keep your comment under 500 characters." };
+
+  const ip = await clientIp();
+  const [okCustomer, okIp] = await Promise.all([allow(`feedback:c:${me.id}`, 10, 900), allow(`feedback:ip:${ip}`, 30, 900)]);
+  if (!okCustomer || !okIp) return { error: "Too many attempts. Please wait a few minutes and try again." };
+
+  const { error } = await createAdminClient().rpc("submit_feedback", { p_customer: me.id, p_order: orderId, p_rating: rating, p_comment: comment || null });
+  if (error) {
+    if (!error.message?.startsWith("C92: ")) console.error("submit_feedback failed:", error.message);
+    return { error: error.message?.startsWith("C92: ") ? error.message.slice(5) : "We could not save your feedback. Please try again." };
+  }
+  revalidatePath(`/order`, "layout");
+  return { ok: true };
+}

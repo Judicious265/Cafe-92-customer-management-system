@@ -112,6 +112,18 @@ Run `supabase/migrations/010_finance.sql` in the Supabase SQL editor (after 009)
   An admin screen for this arrives in Phase 11.
 - Completing an order is not blocked by payment status. Completed orders that are still unpaid appear under *Served, not yet paid*, so none are lost.
 
+## Administration and management (Phase 11)
+
+Run `supabase/migrations/011_admin_management.sql` (after 009 and 010), then create at least one staff user with the `admin` role (`supabase/create-staff.sql`).
+
+- **Administration** (`/staff/admin`, admin only): menu categories and items, tables, delivery areas and fees, restaurant settings (details, contact, hours, social links, payment instructions, alcohol notice, dine-in payment timing, late-order limits), homepage banners, staff accounts, a read-only roles matrix, customer lookup/unlock, and the audit log.
+- **Operations overview** (`/staff/overview`, supervisor, manager, admin): orders in progress, delayed orders (limits editable in Settings), waiter workload, kitchen/bar queue, deliveries, complaints and recent activity. Supervisors and managers can reassign a dine-in order to another waiter and mark complaints handled.
+- **Customer feedback**: a customer can rate a served, delivered or completed order once (1 to 5, optional comment). Ratings of 1 or 2 become complaints.
+- **Audit**: every configuration change, staff change and password reset is recorded with who did it, the old value and the new value. The log cannot be edited from the app.
+- **Safeguards**: you cannot change your own role or deactivate yourself, built-in roles cannot be removed, and one active administrator must always remain. Settings are validated by the database.
+- **Staff passwords**: a new account or a reset shows a temporary password once; hand it over in person. Staff cannot change their own password yet.
+- **Not included yet**: image upload (menu and banner pictures use https links), discounts and promotions, custom roles, disabling a customer account.
+
 ## Testing
 
 - `npm test` unit tests for phone, validation, tokens and the SMS client.

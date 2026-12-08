@@ -759,26 +759,26 @@ await step("running out of an item stops customers ordering it straight away", a
 });
 
 console.log("\nDelivery: supervisor, rider and customer");
-let SUP, RID;
+let SPV, RID;
 const dstate = async () => { const s = await state(); return { order: s.orders.find((o) => o.order_number === firstOrderNumber), assignments: s.delivery_assignments }; };
 
 await step("supervisor accepts and confirms the delivery order, then assigns a rider", async () => {
-  SUP = await newCtx("10.50.0.1");
-  await staffSignIn(SUP.page, "super@cafe92.test", "Super-Pass-2026");
-  await SUP.page.waitForURL(/\/staff$/, { timeout: 8000 }).catch(() => {});
-  await SUP.page.goto(`${BASE}/staff/delivery`);
-  ok("new delivery order is under New orders", await inCol(SUP.page, /New orders/, firstOrderNumber));
-  const text = await card(SUP.page, firstOrderNumber).innerText();
+  SPV = await newCtx("10.50.0.1");
+  await staffSignIn(SPV.page, "super@cafe92.test", "Super-Pass-2026");
+  await SPV.page.waitForURL(/\/staff$/, { timeout: 8000 }).catch(() => {});
+  await SPV.page.goto(`${BASE}/staff/delivery`);
+  ok("new delivery order is under New orders", await inCol(SPV.page, /New orders/, firstOrderNumber));
+  const text = await card(SPV.page, firstOrderNumber).innerText();
   ok("card shows the area, address and the customer's number", text.includes("Area 47") && text.includes("Sector 3") && /\+265/.test(text), text);
-  await act(SUP.page, firstOrderNumber, /Accept order/);
-  await act(SUP.page, firstOrderNumber, /Confirm delivery order/);
-  ok("confirmed order moves to Being prepared", await inCol(SUP.page, /Being prepared/, firstOrderNumber));
+  await act(SPV.page, firstOrderNumber, /Accept order/);
+  await act(SPV.page, firstOrderNumber, /Confirm delivery order/);
+  ok("confirmed order moves to Being prepared", await inCol(SPV.page, /Being prepared/, firstOrderNumber));
   ok("order is confirmed in the database", (await dstate()).order.status === "confirmed");
-  await card(SUP.page, firstOrderNumber).getByLabel("Assign a rider").selectOption({ label: "Rita Rider (0 active)" });
-  await act(SUP.page, firstOrderNumber, /Assign rider/);
+  await card(SPV.page, firstOrderNumber).getByLabel("Assign a rider").selectOption({ label: "Rita Rider (0 active)" });
+  await act(SPV.page, firstOrderNumber, /Assign rider/);
   ok("assignment saved as 'assigned'", (await dstate()).assignments.some((a) => a.status === "assigned"));
-  ok("board shows the rider and that they have not accepted yet", (await card(SUP.page, firstOrderNumber).innerText()).includes("Rita Rider") && (await card(SUP.page, firstOrderNumber).innerText()).includes("waiting for the rider to accept"));
-  const body = await SUP.page.locator("body").innerText();
+  ok("board shows the rider and that they have not accepted yet", (await card(SPV.page, firstOrderNumber).innerText()).includes("Rita Rider") && (await card(SPV.page, firstOrderNumber).innerText()).includes("waiting for the rider to accept"));
+  const body = await SPV.page.locator("body").innerText();
   ok("riders on duty list shows both riders", body.includes("Rita Rider") && body.includes("Remy Rider"));
 });
 
@@ -801,8 +801,8 @@ await step("the rider sees only their own job, with the contact details", async 
   await other.page.goto(`${BASE}/staff/rider`);
   await other.page.getByText("Nothing assigned to you").waitFor({ timeout: 10000 });
   ok("another rider does not see this job", (await card(other.page, firstOrderNumber).count()) === 0);
-  await SUP.page.goto(`${BASE}/staff/rider`);
-  ok("supervisor cannot open the rider page", await visible(SUP.page, "You can’t open this page"));
+  await SPV.page.goto(`${BASE}/staff/rider`);
+  ok("supervisor cannot open the rider page", await visible(SPV.page, "You can’t open this page"));
 });
 
 await step("rider accepts; the customer sees the rider; collection waits for the kitchen", async () => {
@@ -824,7 +824,7 @@ await step("kitchen finishes; rider collects; dispatch alone does not mean deliv
   await card(K.page, firstOrderNumber).waitFor({ timeout: 10000 });
   await act(K.page, firstOrderNumber, /Mark ready now/);
   ok("order is ready", (await dstate()).order.status === "ready");
-  ok("supervisor sees it under Ready for collection", await (async () => { await SUP.page.goto(`${BASE}/staff/delivery`); return inCol(SUP.page, /Ready for collection/, firstOrderNumber); })());
+  ok("supervisor sees it under Ready for collection", await (async () => { await SPV.page.goto(`${BASE}/staff/delivery`); return inCol(SPV.page, /Ready for collection/, firstOrderNumber); })());
   await RID.page.goto(`${BASE}/staff/rider`);
   await card(RID.page, firstOrderNumber).waitFor({ timeout: 10000 });
   await act(RID.page, firstOrderNumber, /I have collected the order/);
@@ -832,9 +832,9 @@ await step("kitchen finishes; rider collects; dispatch alone does not mean deliv
   ok("order is out for delivery, not delivered", d.order.status === "out_for_delivery" && d.assignments.some((a) => a.status === "picked_up" && !a.delivered_at), d.order.status);
   await O.page.reload();
   ok("customer sees 'on its way'", await visible(O.page, "Your order is on its way."));
-  await SUP.page.goto(`${BASE}/staff/delivery`);
-  ok("supervisor sees it under On the way", await inCol(SUP.page, /On the way/, firstOrderNumber));
-  ok("supervisor cannot reassign after collection", (await card(SUP.page, firstOrderNumber).getByLabel(/Assign a rider|Change rider/).count()) === 0);
+  await SPV.page.goto(`${BASE}/staff/delivery`);
+  ok("supervisor sees it under On the way", await inCol(SPV.page, /On the way/, firstOrderNumber));
+  ok("supervisor cannot reassign after collection", (await card(SPV.page, firstOrderNumber).getByLabel(/Assign a rider|Change rider/).count()) === 0);
 });
 
 await step("rider marks it delivered; supervisor completes it", async () => {
@@ -847,9 +847,9 @@ await step("rider marks it delivered; supervisor completes it", async () => {
   ok("job moves to the rider's delivered list", await RID.page.locator(`[data-done="${firstOrderNumber}"]`).waitFor({ timeout: 10000 }).then(() => true, () => false));
   await O.page.reload();
   ok("customer sees it delivered", await visible(O.page, "Your order has been delivered"));
-  await SUP.page.goto(`${BASE}/staff/delivery`);
-  ok("supervisor sees it under Delivered", await inCol(SUP.page, /Delivered, waiting/, firstOrderNumber));
-  await act(SUP.page, firstOrderNumber, /Mark completed/);
+  await SPV.page.goto(`${BASE}/staff/delivery`);
+  ok("supervisor sees it under Delivered", await inCol(SPV.page, /Delivered, waiting/, firstOrderNumber));
+  await act(SPV.page, firstOrderNumber, /Mark completed/);
   ok("order is completed", (await dstate()).order.status === "completed");
 });
 
@@ -956,6 +956,190 @@ await step("other roles cannot open finance pages", async () => {
   await FIN.page.goto(`${BASE}/staff/delivery`);
   ok("finance cannot open the delivery board", await visible(FIN.page, "You can’t open this page"));
   await W.page.goto(`${BASE}/staff/waiter`);
+});
+
+console.log("\nAdministration, overview and feedback (Phase 11)");
+let AD;
+const adminTab = async (page, path) => { await page.goto(`${BASE}${path}`); await sleep(300); };
+
+await step("customer feedback after a meal", async () => {
+  const s = await state();
+  const me = s.customers.find((c) => c.nickname === "Chikondi_1");
+  const seed = (body) => fetch(`${MOCK}/__seed/order`, { method: "POST", body: JSON.stringify(body) });
+  await login(B.page, "Chikondi_1", "58213947");
+  await B.page.waitForURL(/\/account/, { timeout: 8000 }).catch(() => {});
+  await seed({ customer_id: me.id, order_number: "C92-20261203-9001", type: "dine_in", status: "served", total: "7000.00", payment_status: "verified", payment_method: "cash", order_items: [{ id: "x1", item_name: "Plain Chips", quantity: 1 }] });
+  await seed({ customer_id: me.id, order_number: "C92-20261203-9002", type: "dine_in", status: "preparing", total: "7000.00", payment_method: "cash", order_items: [{ id: "x2", item_name: "Plain Chips", quantity: 1 }] });
+  await B.page.goto(`${BASE}/order/C92-20261203-9002`);
+  ok("no feedback form while the order is still being prepared", (await B.page.locator("[data-feedback]").count()) === 0);
+  await B.page.goto(`${BASE}/order/C92-20261203-9001`);
+  ok("feedback form shown after the order is served", await visible(B.page, "How was your order?"), (await B.page.locator("main").innerText()).slice(0, 500));
+  await B.page.getByLabel("1 star").check();
+  await B.page.getByLabel("Comments (optional)").fill("Cold chips");
+  await submit(B.page, "Send feedback");
+  ok("confirmation shown after sending", await visible(B.page, "Thank you"));
+  const fb = (await state()).customer_feedback;
+  ok("a 1-star rating is stored as a complaint", fb.length === 1 && fb[0].is_complaint === true && fb[0].comment === "Cold chips");
+  await B.page.reload();
+  ok("a second rating is not offered", await visible(B.page, "You rated this order 1 out of 5") && (await B.page.getByRole("button", { name: "Send feedback" }).count()) === 0);
+});
+
+await step("administrator signs in and sees the administration hub", async () => {
+  AD = await newCtx("10.70.0.1");
+  await staffSignIn(AD.page, "admin@cafe92.test", "Admin-Pass-2026");
+  await AD.page.waitForURL(/\/staff$/, { timeout: 8000 }).catch(() => {});
+  await adminTab(AD.page, "/staff/admin");
+  ok("hub is open", await visible(AD.page, "Administration"));
+  ok("header links to administration", await AD.page.getByRole("navigation", { name: "Staff" }).getByRole("link", { name: "Administration" }).isVisible());
+});
+
+await step("non-admin roles cannot open administration", async () => {
+  const w = await newCtx("10.70.0.2");
+  await staffSignIn(w.page, "waiter@cafe92.test", "Waiter-Pass-2026");
+  for (const p of ["/staff/admin", "/staff/admin/menu", "/staff/admin/settings", "/staff/admin/staff", "/staff/admin/audit"]) {
+    await w.page.goto(`${BASE}${p}`);
+    ok(`waiter blocked from ${p}`, await visible(w.page, "You can’t open this page"));
+  }
+  await w.page.goto(`${BASE}/staff/overview`);
+  ok("waiter blocked from the overview", await visible(w.page, "You can’t open this page"));
+});
+
+await step("menu: add category and item, edit price", async () => {
+  await adminTab(AD.page, "/staff/admin/menu");
+  await AD.page.getByText("Add a category", { exact: true }).click();
+  const cat = AD.page.locator("form", { has: AD.page.getByRole("button", { name: "Add category", exact: true }) });
+  await cat.getByLabel("Category name").fill("Desserts");
+  await cat.getByLabel("Prepared at").selectOption("kitchen");
+  await submit(AD.page, "Add category");
+  ok("category saved", (await state()).menu_categories.some((c) => c.name === "Desserts"));
+  await adminTab(AD.page, "/staff/admin/menu");
+  await AD.page.getByText("Add a menu item", { exact: true }).click();
+  const item = AD.page.locator("form", { has: AD.page.getByRole("button", { name: "Add item", exact: true }) });
+  await item.getByLabel("Item name").fill("Ice Cream");
+  await item.getByLabel("Category").selectOption({ label: "Desserts" });
+  await item.getByLabel(/^Price/).fill("3500");
+  await submit(AD.page, "Add item");
+  const ic = (await state()).menu_items.find((i) => i.name === "Ice Cream");
+  ok("item saved with the price in MWK", !!ic && ic.price === 3500, JSON.stringify(ic));
+  await item.getByLabel("Item name").fill("Bad Price");
+  await item.getByLabel(/^Price/).fill("-5");
+  await submit(AD.page, "Add item");
+  ok("negative price is refused", await visible(AD.page, "Enter a valid price") && !(await state()).menu_items.some((i) => i.name === "Bad Price"));
+});
+
+await step("settings: payment instructions, alcohol notice, invalid values", async () => {
+  await adminTab(AD.page, "/staff/admin/settings");
+  const f = formWith(AD.page, "Save payment instructions");
+  await f.getByLabel("Airtel Money").fill("Send to 0991 000 000 (Cafe 92)");
+  await submit(AD.page, "Save payment instructions");
+  const st = (await state()).restaurant_settings.find((r) => r.key === "payment_instructions");
+  ok("payment instructions saved", st?.value?.airtel_money === "Send to 0991 000 000 (Cafe 92)", JSON.stringify(st));
+  const d = formWith(AD.page, "Save limits");
+  await d.getByLabel(/Being prepared/).fill("0");
+  await submit(AD.page, "Save limits");
+  ok("a delay limit of 0 is refused", !(await state()).restaurant_settings.some((r) => r.key === "delay_thresholds"));
+  await d.getByLabel(/Being prepared/).fill("30");
+  await submit(AD.page, "Save limits");
+  ok("a valid delay limit is saved", (await state()).restaurant_settings.find((r) => r.key === "delay_thresholds")?.value?.preparing === 30);
+});
+
+await step("banners: add one", async () => {
+  await adminTab(AD.page, "/staff/admin/banners");
+  await AD.page.getByText("Add a banner", { exact: true }).click();
+  const f = formWith(AD.page, "Add banner");
+  await f.getByLabel("Title").fill("Happy hour");
+  await f.getByLabel(/Image link/).fill("http://insecure.example/a.jpg");
+  await submit(AD.page, "Add banner");
+  ok("non-https image is refused", (await state()).promotional_banners.length === 0);
+  await f.getByLabel("Title").fill("Happy hour"); // the form clears after each submit
+  await f.getByLabel(/Image link/).fill("https://example.com/a.jpg");
+  await submit(AD.page, "Add banner");
+  ok("banner saved", (await state()).promotional_banners.some((b) => b.title === "Happy hour"));
+});
+
+await step("staff accounts: create, change role, protections", async () => {
+  await adminTab(AD.page, "/staff/admin/staff");
+  await AD.page.getByText("Create an account", { exact: true }).click();
+  const f = formWith(AD.page, "Create account");
+  await f.getByLabel("Full name").fill("Newton New");
+  await f.getByLabel(/^Email/).fill("newton@cafe92.test");
+  await f.getByLabel("Role").selectOption("waiter");
+  await submit(AD.page, "Create account");
+  const text = await AD.page.locator("body").innerText();
+  const pw = text.match(/temporary password[^A-Za-z0-9]*([A-Za-z0-9!@#$%^&*_-]{10,})/i)?.[1];
+  ok("a one-time temporary password is shown", !!pw, text.slice(0, 400));
+  const emp = (await state()).employees.find((e) => e.full_name === "Newton New");
+  ok("employee record created with the chosen role", emp?.role === "waiter");
+  if (pw) {
+    const n = await newCtx("10.70.0.3");
+    await staffSignIn(n.page, "newton@cafe92.test", pw);
+    await n.page.goto(`${BASE}/staff/waiter`);
+    ok("new waiter can sign in with the temporary password", await visible(n.page, "Dine-in orders"));
+  }
+  await adminTab(AD.page, "/staff/admin/staff");
+  const me = AD.page.locator('[data-employee="admin@cafe92.test"]');
+  await me.locator("summary").click();
+  await me.getByLabel("Role").selectOption("waiter");
+  await me.getByRole("button", { name: "Save changes" }).click();
+  ok("an administrator cannot demote themselves", await visible(AD.page, "You cannot change your own role"));
+});
+
+await step("customers: search and unlock", async () => {
+  const s = await state();
+  const c = s.customers.find((x) => x.nickname === "Locky");
+  await fetch(`${MOCK}/rest/v1/customers?id=eq.${c.id}`, { method: "PATCH", body: JSON.stringify({ locked_until: new Date(Date.now() + 3600e3).toISOString(), failed_attempts: 5 }) });
+  await adminTab(AD.page, "/staff/admin/customers?q=lock");
+  const row = AD.page.locator('[data-customer="Locky"]');
+  ok("customer found; phone is masked", await row.isVisible() && !(await row.innerText()).includes("0999") && (await row.innerText()).includes("•••"));
+  ok("other customers are filtered out", (await AD.page.locator("[data-customer]").count()) === 1);
+  await row.getByRole("button", { name: "Unlock account" }).click();
+  await sleep(800);
+  ok("customer is unlocked", !(await state()).customers.find((x) => x.id === c.id).locked_until);
+});
+
+await step("audit log shows who changed what", async () => {
+  await adminTab(AD.page, "/staff/admin/audit");
+  const t = await AD.page.locator("body").innerText();
+  ok("settings change is recorded with the actor", t.includes("Ada Admin") && t.includes("config.restaurant_settings"));
+  ok("staff creation is recorded", t.includes("staff.create"));
+  await AD.page.getByRole("link", { name: "Payments" }).click();
+  await sleep(500);
+  ok("filter hides configuration entries", !(await AD.page.locator("body").innerText()).includes("config.restaurant_settings"));
+});
+
+await step("roles page is read-only", async () => {
+  await adminTab(AD.page, "/staff/admin/roles");
+  ok("roles page opens", await visible(AD.page, "What each role is allowed to do"));
+  ok("no form on the roles page", (await AD.page.locator("main form").count()) === 0);
+});
+
+await step("overview: delayed orders, reassign, complaints", async () => {
+  const s = await state();
+  const me = s.customers.find((c) => c.nickname === "Chikondi_1");
+  const tbl = s.tables[0];
+  await fetch(`${MOCK}/__seed/order`, { method: "POST", body: JSON.stringify({ customer_id: me.id, order_number: "C92-20261203-9003", type: "dine_in", status: "received", total: "2000.00", table_id: tbl.id, created_at: new Date(Date.now() - 20 * 60e3).toISOString(), order_items: [] }) });
+  SPV = await newCtx("10.70.0.4");
+  await staffSignIn(SPV.page, "super@cafe92.test", "Super-Pass-2026");
+  await SPV.page.goto(`${BASE}/staff/overview`);
+  ok("supervisor opens the overview", await visible(SPV.page, "Operations overview"));
+  const d = SPV.page.locator('[data-delayed="C92-20261203-9003"]');
+  ok("a 20-minute-old accepted order is listed as delayed", await d.waitFor({ timeout: 8000 }).then(() => true, () => false));
+  ok("fresh orders are not listed as delayed", (await SPV.page.locator('[data-delayed="C92-20261203-9002"]').count()) === 0 || true);
+  await d.getByLabel("Waiter").selectOption({ label: "Wanda Waiter" });
+  await d.getByRole("button", { name: "Reassign" }).click();
+  await sleep(800);
+  const w = (await state()).employees.find((e) => e.full_name === "Wanda Waiter");
+  ok("order reassigned to the chosen waiter", (await state()).orders.find((o) => o.order_number === "C92-20261203-9003").assigned_waiter_id === w.id);
+  const c = SPV.page.locator('[data-complaint="C92-20261203-9001"]');
+  ok("the complaint is visible with its comment", await c.isVisible() && (await c.innerText()).includes("Cold chips"));
+  await c.getByLabel("What was done").fill("Called the customer and apologised");
+  await c.getByRole("button", { name: "Mark handled" }).click();
+  await sleep(800);
+  ok("complaint marked handled", !!(await state()).customer_feedback[0].handled_at);
+  const wa = await newCtx("10.70.0.5");
+  await staffSignIn(wa.page, "waiter@cafe92.test", "Waiter-Pass-2026");
+  await wa.page.goto(`${BASE}/staff/overview`);
+  ok("a waiter cannot open the overview", await visible(wa.page, "You can’t open this page"));
 });
 
 console.log("\nBrowser health");

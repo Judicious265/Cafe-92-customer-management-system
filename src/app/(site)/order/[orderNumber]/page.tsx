@@ -4,6 +4,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { AutoRefresh } from "@/components/common/auto-refresh";
 import { Button } from "@/components/ui/button";
+import { FeedbackForm } from "@/components/order/feedback-form";
 import { PaymentReferenceForm } from "@/components/order/payment-reference-form";
 import { StatusBadge, type OrderStatus } from "@/components/ui/status-badge";
 import { getCurrentCustomer } from "@/lib/auth/session";
@@ -54,6 +55,9 @@ async function OrderContent({ params }: { params: Promise<{ orderNumber: string 
     if (emp) rider = emp;
     deliveredAt = (a as { delivered_at: string | null } | null)?.delivered_at ?? null;
   }
+  const canRate = ["served", "delivered", "completed"].includes(o.status);
+  const { data: fbRow } = canRate ? await createAdminClient().from("customer_feedback").select("rating").eq("order_id", o.id).maybeSingle() : { data: null };
+  const existingFeedback = fbRow as { rating: number } | null;
   // Payment: what the customer still has to do, and how to pay (instructions are set by the restaurant).
   const admin = createAdminClient();
   const [{ data: pay }, { data: setting }] = await Promise.all([
@@ -141,6 +145,13 @@ async function OrderContent({ params }: { params: Promise<{ orderNumber: string 
           </div>
         )}
       </section>
+
+      {canRate && (
+        <section aria-labelledby="fb-h" className="rounded-lg border border-border bg-surface p-4 sm:p-6" data-feedback>
+          <h2 id="fb-h" className="mb-3 text-xl font-semibold">Your feedback</h2>
+          {existingFeedback ? <p className="text-sm">You rated this order {existingFeedback.rating} out of 5. Thank you.</p> : <FeedbackForm orderId={o.id} />}
+        </section>
+      )}
 
       <div className="flex flex-col gap-3 sm:flex-row">
         <Button asChild><Link href="/account">View all my orders</Link></Button>

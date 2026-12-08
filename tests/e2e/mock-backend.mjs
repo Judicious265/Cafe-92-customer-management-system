@@ -3,13 +3,13 @@ import http from "node:http";
 import { randomUUID } from "node:crypto";
 
 const T = { customers: [], customer_sessions: [], phone_otps: [], orders: [],
-  menu_categories: [], menu_items_public: [], menu_item_customisations: [], delivery_zones_public: [], tables: [], table_sessions: [], employees: [], order_status_history: [], delivery_assignments: [], payments: [], payment_transactions: [], expenses: [], restaurant_settings: [], notifications: [] };
+  menu_categories: [], menu_items_public: [], menu_item_customisations: [], delivery_zones_public: [], tables: [], table_sessions: [], employees: [], order_status_history: [], delivery_assignments: [], payments: [], payment_transactions: [], expenses: [], restaurant_settings: [], notifications: [], menu_items: [], delivery_zones: [], delivery_fees: [], promotional_banners: [], customer_feedback: [], audit_logs: [], roles: [], permissions: [], role_permissions: [] };
 
 // Seed data for the ordering flows. Real validation lives in SQL (place_order) and is tested by `npm run db:check`;
 // this stand-in only mirrors enough of it to exercise the web app end to end.
 const id = () => randomUUID();
-const catFood = { id: id(), name: "Mains", station: "kitchen", is_alcoholic: false, sort_order: 1 };
-const catBeer = { id: id(), name: "Beers", station: "bar", is_alcoholic: true, sort_order: 2 };
+const catFood = { id: id(), name: "Mains", station: "kitchen", is_alcoholic: false, sort_order: 1, is_active: true };
+const catBeer = { id: id(), name: "Beers", station: "bar", is_alcoholic: true, sort_order: 2, is_active: true };
 T.menu_categories.push(catFood, catBeer);
 const mk = (category_id, name, price, extra = {}) => ({ id: id(), category_id, name, description: null, price, image_url: null, is_available: true, is_special: false, ...extra });
 const rice = mk(catFood.id, "Chicken and Rice", 5000);
@@ -35,9 +35,15 @@ const USERS = [
   { id: id(), email: "barman@cafe92.test", password: "Barman-Pass-2026", name: "Baraka Barman", role: "bartender" },
   { id: id(), email: "super@cafe92.test", password: "Super-Pass-2026", name: "Sam Supervisor", role: "supervisor" },
   { id: id(), email: "rider@cafe92.test", password: "Rider-Pass-2026", name: "Rita Rider", role: "delivery", phone: "+265991777001" },
+  { id: id(), email: "admin@cafe92.test", password: "Admin-Pass-2026", name: "Ada Admin", role: "admin" },
   { id: id(), email: "rider2@cafe92.test", password: "Rider2-Pass-2026", name: "Remy Rider", role: "delivery", phone: "+265991777002" },
 ];
 for (const u of USERS) T.employees.push({ id: u.id, full_name: u.name, role: u.role, phone: u.phone ?? null, is_active: true });
+T.menu_items.push(rice, chips, gone, lager);
+const CONFIG = new Set(["menu_categories", "menu_items", "menu_item_customisations", "tables", "delivery_zones", "delivery_fees", "restaurant_settings", "promotional_banners"]);
+let auditSeq = 0;
+const audit = (actor, action, entity, before, after) => T.audit_logs.push({ id: ++auditSeq, at: new Date().toISOString(), actor: actor?.name ?? "System", action, entity, entity_id: null, before, after });
+const THRESH = { pending: 5, received: 5, confirmed: 5, preparing: 25, ready: 10, out_for_delivery: 45 };
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
 const tokenFor = (u) => `${b64({ alg: "HS256", typ: "JWT" })}.${b64({ sub: u.id, role: "authenticated", aud: "authenticated", email: u.email, exp: Math.floor(Date.now() / 1000) + 3600 })}.mocksig`;
 const userFromAuth = (req) => {
@@ -369,6 +375,93 @@ http.createServer(async (req, res) => {
     }
   }
 
+  // --- Administration (Phase 11) ----------------------------------------------------
+  if (path.startsWith("/auth/v1/admin/users")) { // Supabase Auth admin API (service role only)
+    const idp = path.split("/")[5];
+    const body = bodyText ? JSON.parse(bodyText) : {};
+    if (req.method === "POST") {
+      if (USERS.some((x) => x.email === body.email)) return json(res, 422, { code: 422, error_code: "email_exists", msg: "A user with this email address has already been registered" });
+      const nu = { id: id(), email: body.email, password: body.password, name: body.email, role: null };
+      USERS.push(nu); return json(res, 200, authUser(nu));
+    }
+    const target = USERS.find((x) => x.id === idp);
+    if (req.method === "PUT") { if (!target) return json(res, 404, { msg: "not found" }); if (body.password) target.password = body.password; if (body.ban_duration) target.banned = body.ban_duration !== "none"; return json(res, 200, authUser(target)); }
+    if (req.method === "DELETE") { const i = USERS.findIndex((x) => x.id === idp); if (i >= 0) USERS.splice(i, 1); return json(res, 200, {}); }
+  }
+  const ADM = ["admin_list_employees", "admin_set_employee", "admin_create_employee", "admin_list_customers", "admin_unlock_customer", "admin_audit", "handle_feedback", "reassign_order", "ops_overview", "submit_feedback"];
+  if (ADM.some((n) => path === `/rest/v1/rpc/${n}`)) {
+    const u = userFromAuth(req);
+    const fail = (m) => json(res, 400, { code: "P0001", message: m });
+    const a = JSON.parse(bodyText || "{}");
+    const fn = path.split("/").pop();
+    const isAdmin = u?.role === "admin"; const isMgr = u && ["supervisor", "manager"].includes(u.role);
+    if (fn === "submit_feedback") {
+      const o = T.orders.find((x) => x.id === a.p_order && x.customer_id === a.p_customer);
+      if (!o) return fail("C92: Order not found.");
+      if (!["served", "delivered", "completed"].includes(o.status)) return fail("C92: You can rate an order once it has been served.");
+      if (T.customer_feedback.some((f) => f.order_id === o.id)) return fail("C92: You have already rated this order.");
+      T.customer_feedback.push({ id: id(), order_id: o.id, customer_id: o.customer_id, rating: a.p_rating, comment: a.p_comment, is_complaint: a.p_rating <= 2, created_at: new Date().toISOString(), handled_at: null, handling_note: null });
+      return json(res, 200, null);
+    }
+    if (fn === "admin_create_employee") {
+      T.employees.push({ id: a.p_id, full_name: a.p_name, role: a.p_role_code, phone: a.p_phone ?? null, is_active: true });
+      const nu = USERS.find((x) => x.id === a.p_id); if (nu) { nu.name = a.p_name; nu.role = a.p_role_code; }
+      audit({ name: "Admin" }, "staff.create", "employees", null, { name: a.p_name, role: a.p_role_code });
+      return json(res, 200, null);
+    }
+    if (["admin_list_employees", "admin_set_employee", "admin_list_customers", "admin_unlock_customer", "admin_audit"].includes(fn) && !isAdmin) return fail("C92: Only an administrator can do this.");
+    if (fn === "admin_list_employees") return json(res, 200, T.employees.map((e) => ({ ...e, role: e.role, active: e.is_active, email: USERS.find((x) => x.id === e.id)?.email ?? null, last_sign_in_at: null })));
+    if (fn === "admin_set_employee") {
+      const e = T.employees.find((x) => x.id === a.p_id);
+      if (!e) return fail("C92: Employee not found.");
+      if (e.id === u.id && (a.p_role_code !== e.role || a.p_active === false)) return fail("C92: You cannot change your own role or deactivate yourself.");
+      if (!a.p_name || a.p_name.length < 2) return fail("C92: Enter the full name (2 to 80 characters).");
+      const before = { name: e.full_name, role: e.role, active: e.is_active };
+      Object.assign(e, { full_name: a.p_name, role: a.p_role_code, is_active: a.p_active, phone: a.p_phone });
+      const usr = USERS.find((x) => x.id === e.id); if (usr) usr.role = e.role;
+      audit(u, "staff.update", "employees", before, { name: e.full_name, role: e.role, active: e.is_active });
+      return json(res, 200, null);
+    }
+    if (fn === "admin_list_customers") {
+      const q = (a.p_q ?? "").toLowerCase();
+      return json(res, 200, T.customers.filter((c) => !q || c.nickname_lower.includes(q) || c.customer_code.toLowerCase().includes(q)).map((c) => ({
+        id: c.id, code: c.customer_code, nickname: c.nickname, phone: c.phone.slice(0, 5) + "•••••" + c.phone.slice(-3), phone_verified: c.phone_verified,
+        created_at: c.created_at, locked: !!c.locked_until && c.locked_until > new Date().toISOString(), failed_attempts: c.failed_attempts ?? 0,
+        orders: T.orders.filter((o) => o.customer_id === c.id).length })));
+    }
+    if (fn === "admin_unlock_customer") { const c = T.customers.find((x) => x.id === a.p_id); c.locked_until = null; c.failed_attempts = 0; audit(u, "customer.unlock", "customers", null, { nickname: c.nickname }); return json(res, 200, null); }
+    if (fn === "admin_audit") {
+      let l = [...T.audit_logs].sort((x, y) => y.id - x.id);
+      if (a.p_prefix) l = l.filter((x) => x.action.startsWith(a.p_prefix));
+      if (a.p_before) l = l.filter((x) => x.id < a.p_before);
+      return json(res, 200, l.slice(0, a.p_limit ?? 50));
+    }
+    if (!isMgr && !(fn === "ops_overview" && isAdmin)) return fail("C92: You cannot do this.");
+    if (fn === "reassign_order") {
+      const o = T.orders.find((x) => x.id === a.p_order); const w = T.employees.find((x) => x.id === a.p_waiter && x.role === "waiter" && x.is_active);
+      if (!o || o.type !== "dine_in") return fail("C92: Only dine-in orders can be reassigned.");
+      if (!w) return fail("C92: Choose an active waiter.");
+      const before = o.assigned_waiter_id; o.assigned_waiter_id = w.id;
+      audit(u, "order.reassign", "orders", { waiter: before }, { waiter: w.id, order: o.order_number });
+      return json(res, 200, null);
+    }
+    if (fn === "handle_feedback") { const f = T.customer_feedback.find((x) => x.id === a.p_id); f.handled_at = new Date().toISOString(); f.handling_note = a.p_note || null; return json(res, 200, null); }
+    if (fn === "ops_overview") {
+      const live = T.orders.filter((o) => THRESH[o.status] !== undefined);
+      const counts = {}; for (const o of live) counts[o.status] = (counts[o.status] ?? 0) + 1;
+      const delayed = live.map((o) => ({ o, mins: (Date.now() - new Date(o.status_at ?? o.created_at).getTime()) / 60000 })).filter((x) => x.mins > THRESH[x.o.status]).map(({ o, mins }) => ({
+        id: o.id, order_number: o.order_number, status: o.status, type: o.type, table: T.tables.find((t) => t.id === o.table_id)?.label ?? null, minutes: Math.floor(mins), limit: THRESH[o.status],
+        waiter: T.employees.find((e) => e.id === o.assigned_waiter_id)?.full_name ?? null, waiter_id: o.assigned_waiter_id }));
+      const fb = T.customer_feedback;
+      return json(res, 200, { counts, delayed,
+        waiters: T.employees.filter((e) => e.role === "waiter" && e.is_active).map((e) => ({ id: e.id, name: e.full_name, active_orders: T.orders.filter((o) => o.assigned_waiter_id === e.id && !["completed", "cancelled"].includes(o.status)).length, served_today: 0, avg_serve_minutes: null })),
+        stations: {}, deliveries: { active: 0, delivered_today: 0, avg_delivery_minutes: null, failed_today: 0, unassigned: 0 }, activity: [],
+        feedback: { count: fb.length, average: fb.length ? fb.reduce((n, f) => n + f.rating, 0) / fb.length : null, complaints: fb.filter((f) => f.is_complaint).length },
+        complaints: fb.filter((f) => f.is_complaint).map((f) => ({ id: f.id, rating: f.rating, comment: f.comment, created_at: f.created_at, order_number: T.orders.find((o) => o.id === f.order_id)?.order_number ?? null,
+          customer: T.customers.find((c) => c.id === f.customer_id)?.nickname ?? null, handled: !!f.handled_at, handling_note: f.handling_note })), thresholds: THRESH });
+    }
+  }
+
   // --- RPC ------------------------------------------------------------------------
   if (path === "/rest/v1/rpc/hit_rate_limit") {
     const { p_key, p_limit, p_window_seconds } = JSON.parse(bodyText);
@@ -465,6 +558,16 @@ http.createServer(async (req, res) => {
     return respondRows(list);
   }
 
+  if (CONFIG.has(table) && req.method !== "GET") {
+    const wu = userFromAuth(req);
+    if (wu && wu.role !== "admin") return json(res, 403, { code: "42501", message: `new row violates row-level security policy for table "${table}"` });
+  }
+  if (req.method === "POST" && table === "restaurant_settings") {
+    const b = JSON.parse(bodyText); const cur = rows.find((r) => r.key === b.key);
+    audit(userFromAuth(req), "config.restaurant_settings." + (cur ? "update" : "insert"), "restaurant_settings", cur?.value ?? null, b.value);
+    if (cur) cur.value = b.value; else rows.push({ ...b });
+    return json(res, 201, undefined);
+  }
   if (req.method === "POST") {
     const body = JSON.parse(bodyText);
     const inserted = [];
@@ -480,6 +583,8 @@ http.createServer(async (req, res) => {
       }
       if (table === "customer_sessions") { row.revoked_at ??= null; }
       if (table === "phone_otps") { row.attempts ??= 0; row.consumed_at ??= null; }
+      if (table === "menu_items") T.menu_items_public.push(row);
+      if (CONFIG.has(table)) audit(userFromAuth(req), `config.${table}.insert`, table, null, row);
       rows.push(row);
       inserted.push(row);
     }
@@ -490,6 +595,7 @@ http.createServer(async (req, res) => {
     const patch = JSON.parse(bodyText);
     const matched = applyFilters(rows, url.searchParams);
     for (const r of matched) {
+      if (CONFIG.has(table)) audit(userFromAuth(req), `config.${table}.update`, table, { ...r }, { ...r, ...patch });
       Object.assign(r, patch);
       if (table === "customers" && patch.nickname) r.nickname_lower = patch.nickname.toLowerCase();
     }
