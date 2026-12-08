@@ -1142,6 +1142,101 @@ await step("overview: delayed orders, reassign, complaints", async () => {
   ok("a waiter cannot open the overview", await visible(wa.page, "You can’t open this page"));
 });
 
+console.log("\nLive notifications (Phase 12)");
+const seedNote = (body, quiet = false) => fetch(`${MOCK}/__seed/notification${quiet ? "?quiet=1" : ""}`, { method: "POST", body: JSON.stringify(body) }).then((r) => r.json());
+const bellCount = async (page) => (await page.locator("[data-notif-count]").count()) ? Number((await page.locator("[data-notif-count]").innerText()).replace(/\D/g, "")) : 0;
+const waitCount = async (page, n, ms = 6000) => { const t = Date.now(); while (Date.now() - t < ms) { if ((await bellCount(page)) === n) return true; await sleep(150); } return false; };
+let NW, NK;
+await step("live alerts: a waiter is told at once, the kitchen is not", async () => {
+  NW = await newCtx("10.80.0.1");
+  await NW.ctx.addInitScript(() => { window.__beeps = 0; const o = AudioContext.prototype.createOscillator; AudioContext.prototype.createOscillator = function () { window.__beeps++; return o.call(this); };
+    // Switch off the boards' own timed refresh so the test proves the live alert is what refreshes them.
+    const si = window.setInterval.bind(window); window.setInterval = (f, ms, ...a) => (ms === 15000 || ms < 3000 || ms > 20000 ? si(f, ms, ...a) : 0); });
+  await staffSignIn(NW.page, "waiter@cafe92.test", "Waiter-Pass-2026");
+  await NW.page.goto(`${BASE}/staff/waiter`);
+  ok("the bell is in the staff header with nothing unread", await NW.page.locator("[data-notif-button]").waitFor({ timeout: 8000 }).then(() => true, () => false) && (await waitCount(NW.page, 0)), `count=${await bellCount(NW.page)} url=${NW.page.url()}`);
+  await NW.page.locator("[data-notif-button]").click(); // a touch also unlocks sound in the browser
+  await NW.page.locator("[data-notif-button]").click();
+  NK = await newCtx("10.80.0.2");
+  await staffSignIn(NK.page, "cook@cafe92.test", "Cook-Pass-2026");
+  await NK.page.goto(`${BASE}/staff/kitchen`);
+  await NK.page.locator('[data-notif-live="true"]').waitFor({ timeout: 8000 });
+  ok("the bell reports a live connection", await NW.page.locator('[data-notif-live="true"]').count() === 1);
+  await seedNote({ kind: "new_order", target_role: "waiter", payload: { order_number: "C92-20261203-9100", type: "dine_in", table: "T1" } });
+  ok("the waiter's count rises to 1 without reloading", await waitCount(NW.page, 1));
+  ok("the kitchen's count is untouched", (await bellCount(NK.page)) === 0);
+  ok("the arrival is announced to screen readers", (await NW.page.locator("[data-notif-announce]").innerText()).includes("New order C92-20261203-9100"));
+  ok("the tab title shows the unread count", (await NW.page.title()).startsWith("(1) "));
+  ok("a sound was played", (await NW.page.evaluate(() => window.__beeps)) > 0);
+});
+await step("the panel lists the alert and links to the right board", async () => {
+  await NW.page.locator("[data-notif-button]").click();
+  const item = NW.page.locator('[data-notif="new_order"]').first();
+  ok("alert text names the order and table", (await item.innerText()).includes("New order C92-20261203-9100 · Table T1"));
+  ok("unread alerts are marked", (await item.getAttribute("data-unread")) === "true");
+  ok("it links to the dine-in board", (await item.locator("a").getAttribute("href")) === "/staff/waiter");
+  await item.locator("a").click();
+  ok("opening it marks it read", await waitCount(NW.page, 0));
+  let recorded = false;
+  for (let i = 0; i < 20 && !recorded; i++) { recorded = !!(await state()).notifications.find((n) => n.payload.order_number === "C92-20261203-9100").acknowledged_at; if (!recorded) await sleep(200); }
+  ok("the server recorded who read it", recorded);
+  ok("the tab title is back to normal", !(await NW.page.title()).startsWith("("));
+});
+await step("kitchen and personal alerts reach only their audience", async () => {
+  await seedNote({ kind: "kitchen_order", target_role: "kitchen", payload: { order_number: "C92-20261203-9101", item_lines: 2 } });
+  ok("the cook is told", await waitCount(NK.page, 1));
+  ok("the waiter is not", (await bellCount(NW.page)) === 0);
+  const emp = (await state()).employees.find((e) => e.full_name === "Wanda Waiter");
+  await seedNote({ kind: "waiter_assignment", target_employee_id: emp.id, payload: { order_number: "C92-20261203-9102", event: "reassigned" } });
+  ok("a personal alert reaches that waiter", await waitCount(NW.page, 1));
+  ok("and not the cook", (await bellCount(NK.page)) === 1);
+  await NK.page.locator("[data-notif-button]").click();
+  await NK.page.locator("[data-notif-all]").click();
+  ok("mark all read clears the cook's count", await waitCount(NK.page, 0));
+  ok("the waiter's own alert is still unread", (await bellCount(NW.page)) === 1);
+});
+await step("sound can be muted, and the choice is remembered", async () => {
+  await NW.page.locator("[data-notif-button]").click().catch(() => {});
+  if (!(await NW.page.locator("[data-notif-sound]").isVisible())) await NW.page.locator("[data-notif-button]").click();
+  ok("sound starts on", (await NW.page.locator("[data-notif-sound]").innerText()) === "Sound on");
+  await NW.page.locator("[data-notif-sound]").click();
+  ok("the switch reads sound off", (await NW.page.locator("[data-notif-sound]").innerText()) === "Sound off");
+  const before = await NW.page.evaluate(() => window.__beeps);
+  await seedNote({ kind: "new_order", target_role: "waiter", payload: { order_number: "C92-20261203-9103", type: "delivery" } });
+  ok("the alert still arrives while muted", await waitCount(NW.page, 2));
+  ok("but nothing is played", (await NW.page.evaluate(() => window.__beeps)) === before);
+  await NW.page.reload();
+  await NW.page.locator("[data-notif-button]").click();
+  ok("the mute choice survives a reload", (await NW.page.locator("[data-notif-sound]").innerText()) === "Sound off");
+  await NW.page.locator("[data-notif-sound]").click();
+  ok("sound can be turned back on", (await NW.page.locator("[data-notif-sound]").innerText()) === "Sound on");
+});
+await step("without live push, polling still delivers the alert", async () => {
+  await seedNote({ kind: "ready_for_serving", target_role: "waiter", payload: { order_number: "C92-20261203-9104", table: "T2" } }, true);
+  await sleep(800);
+  ok("nothing yet, since no push was sent", (await bellCount(NW.page)) === 2);
+  await NW.page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  ok("coming back to the tab picks it up", await waitCount(NW.page, 3));
+});
+await step("the board refreshes by itself when an alert arrives", async () => {
+  const s = await state();
+  const me = s.customers.find((c) => c.nickname === "Chikondi_1");
+  await NW.page.goto(`${BASE}/staff/waiter`);
+  await NW.page.locator('[data-notif-live="true"]').waitFor({ timeout: 8000 }).catch(() => {}); // wait for the live connection
+  ok("the new order is not there yet", !(await NW.page.locator("body").innerText()).includes("C92-20261203-9105"));
+  await fetch(`${MOCK}/__seed/order`, { method: "POST", body: JSON.stringify({ customer_id: me.id, order_number: "C92-20261203-9105", type: "dine_in", status: "pending", total: "3000.00", customer_nickname: "Chikondi_1", table_id: s.tables[0].id, order_items: [{ id: "x9", item_name: "Plain Chips", quantity: 1, station: "kitchen", status: "pending" }] }) });
+  await seedNote({ kind: "new_order", target_role: "waiter", payload: { order_number: "C92-20261203-9105", type: "dine_in", table: s.tables[0].label } });
+  const t0 = Date.now(); let seen = false;
+  while (Date.now() - t0 < 7000 && !seen) { seen = (await NW.page.locator("body").innerText()).includes("C92-20261203-9105"); await sleep(200); }
+  ok("it appears without a reload", seen);
+});
+await step("customers and the sign-in page have no staff alerts", async () => {
+  ok("no bell on the customer account page", (await B.page.goto(`${BASE}/account`).then(() => B.page.locator("[data-notif-button]").count())) === 0);
+  const anon = await newCtx("10.80.0.3");
+  await anon.page.goto(`${BASE}/staff/login`);
+  ok("no bell on the staff sign-in page", (await anon.page.locator("[data-notif-button]").count()) === 0);
+});
+
 console.log("\nBrowser health");
 const real = consoleProblems.filter((p) => !/401|403|406|Failed to load resource/.test(p));
 ok("no page errors, hydration errors or console errors", real.length === 0, real.slice(0, 5).join("\n        "));

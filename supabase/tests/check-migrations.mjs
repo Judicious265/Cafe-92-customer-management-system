@@ -1139,6 +1139,58 @@ await test("operations overview: delayed orders, waiters, stations, deliveries a
   await asRole("anon", () => expectError(q1(`select ops_overview()`), /permission denied/, "anon"));
 });
 
+// --- Phase 12: live notifications --------------------------------------------------------
+console.log("Phase 12: live notifications");
+const mine = async (uid) => { let r; await asStaff(uid, async () => { r = (await q1(`select my_notifications(50) r`)).rows[0].r; }); return r; };
+const ack = async (uid, ids = null) => { let n; await asStaff(uid, async () => { n = (await q1(`select ack_notifications($1::uuid[]) n`, [ids])).rows[0].n; }); return n; };
+await test("a new dine-in order notifies the waiters; kitchen, finance and riders do not see it", async () => {
+  const o = await dine();
+  for (const [who, uid] of [["waiter one", w1], ["waiter two", w2]]) {
+    const r = await mine(uid);
+    const n = r.items.find((x) => x.order_number === o.order_number && x.kind === "new_order");
+    assert(n && n.acknowledged_at === null && r.unread >= 1, who + " not notified");
+    assert(n.payload.items === undefined && n.payload.order_number === o.order_number, "payload should not carry item lists");
+  }
+  for (const [who, uid] of [["kitchen", kit], ["finance", fo], ["rider", r1]]) {
+    assert(!(await mine(uid)).items.some((x) => x.order_number === o.order_number && x.kind === "new_order"), who + " saw a waiter notification");
+  }
+});
+await test("acknowledging: only my own or my role's; a shared notification is cleared for the whole role", async () => {
+  const o = await dine();
+  const id = (await mine(w1)).items.find((x) => x.order_number === o.order_number).id;
+  assert((await ack(kit, [id])) === 0 && (await ack(fo, [id])) === 0, "someone outside the role acknowledged it");
+  assert((await p6q(`select acknowledged_at a from notifications where id = $1`, [id])).a === null, "changed by an outsider");
+  assert((await ack(w1, [id])) === 1, "the waiter could not acknowledge");
+  const seen = (await mine(w2)).items.find((x) => x.id === id);
+  assert(seen && seen.acknowledged_at !== null, "not shown as read for the other waiter");
+  assert((await ack(w1, [id])) === 0, "acknowledged twice");
+  const before = (await mine(w1)).unread;
+  await dine(); await dine();
+  assert((await mine(w1)).unread === before + 2, "unread count did not rise");
+  assert((await ack(w1)) >= 2 && (await mine(w1)).unread === 0, "acknowledge all failed");
+});
+await test("a personal notification is seen only by its recipient", async () => {
+  const o = await dine();
+  await asStaff(sup, () => q1(`select reassign_order($1, $2)`, [o.order_id, w2]));
+  assert((await mine(w2)).items.some((x) => x.order_number === o.order_number && x.payload.event === "reassigned"), "recipient not told");
+  assert(!(await mine(w1)).items.some((x) => x.payload.event === "reassigned" && x.order_number === o.order_number), "another waiter saw it");
+  assert((await ack(w1)) >= 0 && (await mine(w2)).items.some((x) => x.payload.event === "reassigned" && x.order_number === o.order_number && x.acknowledged_at === null), "someone else cleared it");
+});
+await test("staff cannot edit notification rows directly; anonymous and inactive users get nothing", async () => {
+  const o = await dine();
+  const id = (await mine(w1)).items.find((x) => x.order_number === o.order_number).id;
+  await asStaff(w1, async () => { await q1(`update notifications set payload = '{}'::jsonb, acknowledged_at = now() where id = $1`, [id]); });
+  const row = await p6q(`select payload, acknowledged_at a from notifications where id = $1`, [id]);
+  assert(row.a === null && row.payload.order_number === o.order_number, "direct update went through");
+  await asRole("anon", async () => {
+    await expectError(q1(`select my_notifications(5)`), /permission denied/, "anon list");
+    await expectError(q1(`select ack_notifications(null)`), /permission denied/, "anon ack");
+  });
+  await db.query(`update employees set is_active = false where id = $1`, [w2]);
+  await asStaff(w2, () => expectError(q1(`select my_notifications(5)`), /Staff sign-in required/, "inactive"));
+  await db.query(`update employees set is_active = true where id = $1`, [w2]);
+});
+
 // --- Sample seed ------------------------------------------------------------------------
 console.log("Sample seed");
 await test("seed.sql runs, is repeatable, and the sample menu is orderable", async () => {

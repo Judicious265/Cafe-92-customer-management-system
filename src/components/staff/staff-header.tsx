@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { NotificationBell } from "@/components/staff/notification-bell";
 import { Button } from "@/components/ui/button";
 import { staffLogoutAction } from "@/lib/staff/actions";
 import { BAR_ROLES, ADMIN_ROLES, DELIVERY_ADMIN_ROLES, FINANCE_ROLES, OVERVIEW_ROLES, KITCHEN_ROLES, RIDER_ROLES, ROLE_LABELS, TABLE_ADMIN_ROLES, WAITER_ROLES, type Staff } from "@/lib/staff/session";
@@ -20,6 +21,7 @@ export function StaffHeader({ staff }: { staff: Staff }) {
           {ADMIN_ROLES.includes(staff.role) && <Link href="/staff/admin" className="underline-offset-4 hover:underline">Administration</Link>}
         </nav>
         <div className="ml-auto flex items-center gap-3 text-sm">
+          <NotificationBell role={staff.role} />
           <span>{staff.name} · <span className="text-muted-foreground">{ROLE_LABELS[staff.role]}</span></span>
           <form action={staffLogoutAction}><Button type="submit" size="sm" variant="outline">Sign out</Button></form>
         </div>

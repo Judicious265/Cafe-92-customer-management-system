@@ -1,6 +1,6 @@
 // Test-only stand-in for Supabase's REST API (PostgREST) + the SMS gateway. Stateful, in memory.
 import http from "node:http";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 
 const T = { customers: [], customer_sessions: [], phone_otps: [], orders: [],
   menu_categories: [], menu_items_public: [], menu_item_customisations: [], delivery_zones_public: [], tables: [], table_sessions: [], employees: [], order_status_history: [], delivery_assignments: [], payments: [], payment_transactions: [], expenses: [], restaurant_settings: [], notifications: [], menu_items: [], delivery_zones: [], delivery_fees: [], promotional_banners: [], customer_feedback: [], audit_logs: [], roles: [], permissions: [], role_permissions: [] };
@@ -100,7 +100,11 @@ function applyFilters(rows, params) {
   return out;
 }
 
-http.createServer(async (req, res) => {
+const server = http.createServer(async (req, res) => {
+  res.setHeader("access-control-allow-origin", "*");
+  res.setHeader("access-control-allow-headers", "*");
+  res.setHeader("access-control-allow-methods", "GET,POST,PATCH,PUT,DELETE,OPTIONS");
+  if (req.method === "OPTIONS") { res.statusCode = 204; return res.end(); }
   const url = new URL(req.url, "http://x");
   const path = url.pathname;
   const bodyText = req.method === "GET" ? "" : await readBody(req);
@@ -117,6 +121,11 @@ http.createServer(async (req, res) => {
   // --- test helpers ---------------------------------------------------------------
   if (path === "/__limits/clear") { limits.clear(); return json(res, 200, {}); }
   if (path === "/__state") return json(res, 200, T);
+  if (path === "/__seed/notification" && req.method === "POST") {
+    const n = { id: id(), order_id: null, target_employee_id: null, target_role: null, payload: {}, created_at: new Date().toISOString(), acknowledged_at: null, ...JSON.parse(bodyText) };
+    T.notifications.push(n); if (!url.searchParams.get("quiet")) pushChange("notifications", "INSERT", n);
+    return json(res, 201, n);
+  }
   if (path === "/__seed/order") {
     const o = JSON.parse(bodyText);
     T.orders.push({ id: randomUUID(), created_at: new Date().toISOString(), ...o });
@@ -388,6 +397,19 @@ http.createServer(async (req, res) => {
     if (req.method === "PUT") { if (!target) return json(res, 404, { msg: "not found" }); if (body.password) target.password = body.password; if (body.ban_duration) target.banned = body.ban_duration !== "none"; return json(res, 200, authUser(target)); }
     if (req.method === "DELETE") { const i = USERS.findIndex((x) => x.id === idp); if (i >= 0) USERS.splice(i, 1); return json(res, 200, {}); }
   }
+  if (path === "/rest/v1/rpc/my_notifications" || path === "/rest/v1/rpc/ack_notifications") {
+    const u = userFromAuth(req); const a = JSON.parse(bodyText || "{}");
+    const emp = u && T.employees.find((e) => e.id === u.id && e.is_active);
+    if (!emp) return json(res, 400, { code: "P0001", message: "C92: Staff sign-in required." });
+    const mineN = (n) => n.target_employee_id === u.id || (!n.target_employee_id && n.target_role === emp.role);
+    if (path.endsWith("ack_notifications")) {
+      let c = 0; for (const n of T.notifications) if (!n.acknowledged_at && mineN(n) && (!a.p_ids || a.p_ids.includes(n.id))) { n.acknowledged_at = new Date().toISOString(); c++; }
+      return json(res, 200, c);
+    }
+    const list = T.notifications.filter(mineN).sort((x, y) => y.created_at.localeCompare(x.created_at)).slice(0, a.p_limit ?? 30);
+    return json(res, 200, { unread: T.notifications.filter((n) => mineN(n) && !n.acknowledged_at).length,
+      items: list.map((n) => ({ id: n.id, kind: n.kind, order_id: n.order_id, order_number: n.payload.order_number ?? null, payload: n.payload, created_at: n.created_at, acknowledged_at: n.acknowledged_at })) });
+  }
   const ADM = ["admin_list_employees", "admin_set_employee", "admin_create_employee", "admin_list_customers", "admin_unlock_customer", "admin_audit", "handle_feedback", "reassign_order", "ops_overview", "submit_feedback"];
   if (ADM.some((n) => path === `/rest/v1/rpc/${n}`)) {
     const u = userFromAuth(req);
@@ -603,4 +625,44 @@ http.createServer(async (req, res) => {
   }
 
   return json(res, 405, { message: "mock: method not supported" });
-}).listen(54398, () => console.log("backend mock up on 54398"));
+});
+
+// --- Realtime stand-in: just enough of the Phoenix protocol (vsn 2.0.0) for supabase-js ------------
+const sockets = new Set();
+const frame = (obj) => { const b = Buffer.from(JSON.stringify(obj)); const h = b.length < 126 ? Buffer.from([0x81, b.length]) : Buffer.from([0x81, 126, b.length >> 8, b.length & 255]); return Buffer.concat([h, b]); };
+server.on("upgrade", (req, socket) => {
+  if (!req.url.startsWith("/realtime/v1/websocket")) return socket.destroy();
+  const key = req.headers["sec-websocket-key"];
+  socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64")}\r\n\r\n`);
+  const sock = { socket, joins: [] }; sockets.add(sock);
+  socket.on("close", () => sockets.delete(sock)); socket.on("error", () => sockets.delete(sock));
+  let buf = Buffer.alloc(0);
+  socket.on("data", (d) => {
+    buf = Buffer.concat([buf, d]);
+    for (;;) {
+      if (buf.length < 2) return;
+      const op = buf[0] & 15; let len = buf[1] & 127; let off = 2;
+      if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); off = 4; }
+      if (buf.length < off + 4 + len) return;
+      const mask = buf.subarray(off, off + 4); const payload = Buffer.from(buf.subarray(off + 4, off + 4 + len)).map((b, i) => b ^ mask[i % 4]);
+      buf = buf.subarray(off + 4 + len);
+      if (op === 8) return socket.end();
+      if (op !== 1) continue;
+      const [joinRef, ref, topic, event, body] = JSON.parse(payload.toString());
+      const reply = (response = {}) => socket.write(frame([joinRef, ref, topic, "phx_reply", { status: "ok", response }]));
+      if (event === "phx_join") {
+        const filters = body?.config?.postgres_changes ?? [];
+        sock.joins.push({ joinRef, topic, filters: filters.map((f, i) => ({ ...f, id: i + 1 })) });
+        reply({ postgres_changes: filters.map((f, i) => ({ ...f, id: i + 1 })) });
+      } else reply();
+    }
+  });
+});
+const pushChange = (table, type, record) => {
+  for (const { socket, joins } of sockets) for (const j of joins) {
+    const ids = j.filters.filter((f) => f.table === table && (f.event === "*" || f.event === type)).map((f) => f.id);
+    if (ids.length) socket.write(frame([j.joinRef, null, j.topic, "postgres_changes", { ids, data: { schema: "public", table, commit_timestamp: new Date().toISOString(), type, record, columns: [], errors: null } }]));
+  }
+};
+globalThis.__pushChange = pushChange;
+server.listen(54398, () => console.log("backend mock up on 54398"));

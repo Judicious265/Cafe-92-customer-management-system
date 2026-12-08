@@ -124,6 +124,19 @@ Run `supabase/migrations/011_admin_management.sql` (after 009 and 010), then cre
 - **Staff passwords**: a new account or a reset shows a temporary password once; hand it over in person. Staff cannot change their own password yet.
 - **Not included yet**: image upload (menu and banner pictures use https links), discounts and promotions, custom roles, disabling a customer account.
 
+## Live notifications (Phase 12)
+
+Run `supabase/migrations/012_realtime_notifications.sql` (after 011). In Supabase, Realtime must stay enabled for the project (it is by default); migration 002 already publishes the `notifications`, `orders`, `order_items` and `delivery_assignments` tables.
+
+- **Alerts bell** in the staff header, for every role. It shows unread alerts, plain-language text and a link to the right board, for example "New order C92-… · Table T4" or "Payment for C92-… needs checking".
+- **Who gets what** is decided by the database: an alert is addressed to one employee (such as the waiter who owns the table) or to a role (all kitchen staff, all finance staff). Staff only ever see their own and their role's alerts. Reading one clears it for the whole role.
+- **Live push** uses Supabase Realtime. If the live connection is not available (weak signal, blocked websockets), the bell checks again every 15 seconds and when the tab is opened or the device comes back online, so nothing is lost. The panel says "Live" or "Checking every 15 seconds".
+- **Sound**: a short two-note chime for each new alert, with a Sound on/off switch in the panel. The choice is remembered on that device. Browsers only allow sound after the person has touched the page once, so the first tap or key press after opening the dashboard switches it on.
+- **Screen readers** hear new alerts announced, and the browser tab title shows the unread count, for example "(2) Dine-in orders".
+- **Boards refresh themselves** when an alert or an order change arrives; the existing timed refresh stays as a backup.
+- **Security**: staff can no longer edit notification rows directly. They can only list and mark their own as read through two database functions (`my_notifications`, `ack_notifications`).
+- **Not included**: pop-up alerts when the browser is closed (push notifications), and live updates for customers. Customers still see their order page refresh every few seconds.
+
 ## Testing
 
 - `npm test` unit tests for phone, validation, tokens and the SMS client.
