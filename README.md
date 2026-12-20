@@ -137,6 +137,18 @@ Run `supabase/migrations/012_realtime_notifications.sql` (after 011). In Supabas
 - **Security**: staff can no longer edit notification rows directly. They can only list and mark their own as read through two database functions (`my_notifications`, `ack_notifications`).
 - **Not included**: pop-up alerts when the browser is closed (push notifications), and live updates for customers. Customers still see their order page refresh every few seconds.
 
+## Reports and analytics (Phase 13)
+
+Run `supabase/migrations/013_analytics.sql` (after 012). Open **Reports** (`/staff/reports`) as a supervisor, manager, finance user or administrator.
+
+- **Date filters**: pick any From and To date (up to one year), or use Today, Last 7 days, Last 30 days and This month. All dates are Malawi time. The default is the last 7 days.
+- **Figures**: orders received, completed, cancelled and pending (open right now); total and net revenue; average order value; average preparation, time to serve and delivery time; revenue by day; when customers order (by hour); popular meals and drinks; top categories; customer trends (new, returning, repeat, dine-in versus delivery, ratings); payment summary by method; waiter performance; rider performance.
+- **How things are counted**: revenue is money finance has confirmed, never an unpaid order. Cancelled orders and cancelled items are excluded from sales and popularity. "Completed" means served, delivered or completed. Preparation time runs from the start of cooking to ready, so it is blank until the kitchen uses the start step. Served orders with no confirmed payment are flagged above the charts.
+- **Export**: each section downloads as a CSV file (Summary, Daily, By hour, Meals, Drinks, Categories, Waiters, Riders, Payments) for the dates shown, with plain MWK numbers. Cells that could run as spreadsheet formulas are neutralised. There is also a Print button for a paper copy of the page.
+- **Security**: one database function builds the report and checks the `reports.view` permission on every call, so waiters, kitchen, bar and riders cannot open it or download exports even by typing the address. Downloads are rate-limited and never cached.
+- **Fix included**: the Phase 10 sales summary subtracted a same-day refund twice (once by dropping the payment, once as a refund). Confirmed money now keeps refunded payments and the refund is subtracted once.
+- **Not included yet**: PDF or Excel files (CSV opens in Excel), scheduled emailed reports, and comparison with the previous period.
+
 ## Testing
 
 - `npm test` unit tests for phone, validation, tokens and the SMS client.

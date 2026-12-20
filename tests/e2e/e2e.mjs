@@ -1237,6 +1237,84 @@ await step("customers and the sign-in page have no staff alerts", async () => {
   ok("no bell on the staff sign-in page", (await anon.page.locator("[data-notif-button]").count()) === 0);
 });
 
+console.log("\nReports and analytics (Phase 13)");
+let RP;
+await step("reports use real figures for a chosen period", async () => {
+  const s = await state();
+  const me = s.customers.find((c) => c.nickname === "Chikondi_1");
+  const w = s.employees.find((e) => e.full_name === "Wanda Waiter");
+  const seed = (b) => fetch(`${MOCK}/__seed/order`, { method: "POST", body: JSON.stringify(b) });
+  const at = (iso) => iso; // 08:30 UTC = 10:30 in Lilongwe
+  const o1 = { id: "ord-r1", customer_id: me.id, order_number: "C92-20260702-0001", type: "dine_in", status: "served", total: "9000.00", assigned_waiter_id: w.id, created_at: at("2026-07-02T08:30:00Z"),
+    order_items: [{ id: "ri1", item_name: "Chicken and Rice", quantity: 2, unit_price: 3000, station: "kitchen", status: "ready" }, { id: "ri2", item_name: "Chibuku Lager", quantity: 1, unit_price: 3000, station: "bar", status: "ready" }] };
+  const o2 = { id: "ord-r2", customer_id: me.id, order_number: "C92-20260702-0002", type: "delivery", status: "completed", total: "5000.00", created_at: at("2026-07-02T15:10:00Z"), order_items: [{ id: "ri3", item_name: "Chicken and Rice", quantity: 1, unit_price: 3000, station: "kitchen", status: "ready" }] };
+  const o3 = { id: "ord-r3", customer_id: me.id, order_number: "C92-20260702-0003", type: "dine_in", status: "cancelled", total: "99999.00", created_at: at("2026-07-02T09:00:00Z"), order_items: [{ id: "ri4", item_name: "Cancelled Feast", quantity: 9, unit_price: 100, station: "kitchen", status: "cancelled" }] };
+  for (const o of [o1, o2, o3]) await seed(o);
+  await fetch(`${MOCK}/__seed/payment`, { method: "POST", body: JSON.stringify({ order_id: "ord-r1", method: "cash", amount: 9000, verified_at: "2026-07-02T09:00:00Z" }) });
+  await fetch(`${MOCK}/__seed/payment`, { method: "POST", body: JSON.stringify({ order_id: "ord-r2", method: "airtel_money", amount: 5000, verified_at: "2026-07-03T10:00:00Z" }) });
+  RP = await newCtx("10.90.0.1");
+  await staffSignIn(RP.page, "manager@cafe92.test", "Manager-Pass-2026");
+  await RP.page.goto(`${BASE}/staff/reports?from=2026-07-01&to=2026-07-03`);
+  const kpi = async (name) => (await RP.page.locator(`[data-kpi="${name}"] dd`).innerText()).trim();
+  ok("the period is shown", (await RP.page.locator("[data-period]").innerText()).includes("2026-07-01 to 2026-07-03"));
+  ok("orders received excludes the cancelled order", (await kpi("Orders received")) === "2");
+  ok("completed and cancelled counts", (await kpi("Orders completed")) === "2" && (await kpi("Cancelled orders")) === "1");
+  ok("revenue is confirmed money only", (await kpi("Total revenue")) === "MWK 14,000" && (await kpi("Net revenue")) === "MWK 14,000");
+  ok("average order value ignores cancelled orders", (await kpi("Average order")) === "MWK 7,000");
+  const body = await RP.page.locator("main").innerText();
+  ok("popular meals show the quantity ordered", /Chicken and Rice[\s\S]*3/.test(body));
+  ok("popular drinks are listed separately", body.includes("Chibuku Lager"));
+  ok("cancelled items never appear", !body.includes("Cancelled Feast"));
+  ok("payments by method are shown", body.includes("Cash") && body.includes("Airtel Money"));
+  ok("the waiter's performance row is shown", (await RP.page.locator('[data-waiter="Wanda Waiter"]').innerText()).includes("MWK 9,000"));
+  ok("orders by hour covers the order times (10:00 and 17:00)", body.includes("10:00") && body.includes("17:00"));
+});
+await step("the CSV downloads match the page and are safe for spreadsheets", async () => {
+  const get = (section, q = "from=2026-07-01&to=2026-07-03") => RP.page.request.get(`${BASE}/staff/reports/export?section=${section}&${q}`);
+  const r = await get("meals");
+  ok("download is a CSV attachment", r.status() === 200 && (r.headers()["content-type"] ?? "").includes("text/csv") && (r.headers()["content-disposition"] ?? "").includes("cafe92-meals-2026-07-01-to-2026-07-03.csv"));
+  const text = await r.text();
+  ok("rows match the page", text.includes("Meal,Quantity,Revenue (MWK)") && text.includes("Chicken and Rice,3,9000") && !text.includes("Cancelled Feast"));
+  const sum = await (await get("summary")).text();
+  ok("summary export carries the totals", sum.includes("Orders received,2") && sum.includes("Revenue (MWK),14000"));
+  ok("daily export lists every day in the period", (await (await get("daily")).text()).trim().split("\r\n").length === 4);
+  ok("an unknown report is refused", (await get("passwords")).status() === 400);
+  ok("a bad date range is refused", (await get("meals", "from=2026-07-09&to=2026-07-01")).status() === 400);
+  const link = await RP.page.locator('[data-export="daily"]').getAttribute("href");
+  ok("the page links to the export for the same dates", link === "/staff/reports/export?section=daily&from=2026-07-01&to=2026-07-03");
+});
+await step("filters: quick periods, bad dates, empty periods", async () => {
+  await RP.page.goto(`${BASE}/staff/reports?preset=today`);
+  const today = new Date(Date.now() + 2 * 3600e3).toISOString().slice(0, 10);
+  ok("Today fills both dates", (await RP.page.locator("#from").inputValue()) === today && (await RP.page.locator("#to").inputValue()) === today);
+  await RP.page.goto(`${BASE}/staff/reports?from=2026-07-09&to=2026-07-01`);
+  ok("a reversed range is explained and the last 7 days are shown", await visible(RP.page, "The end date cannot be before the start date"));
+  await RP.page.goto(`${BASE}/staff/reports?from=2026-07-04&to=2026-07-05`);
+  ok("an empty period shows zeros, not errors", (await RP.page.locator('[data-kpi="Total revenue"] dd').innerText()) === "MWK 0" && await visible(RP.page, "Nothing in this period"));
+  await RP.page.goto(`${BASE}/staff/reports?from=2026-07-01&to=2026-07-03`);
+  await RP.page.locator("#from").fill("2026-07-02"); await RP.page.locator("#to").fill("2026-07-02");
+  await RP.page.getByRole("button", { name: "Show report" }).click();
+  await RP.page.waitForURL(/from=2026-07-02&to=2026-07-02/, { timeout: 8000 });
+  ok("the date form filters the figures", (await RP.page.locator('[data-kpi="Orders received"] dd').innerText()) === "2" && (await RP.page.locator('[data-kpi="Total revenue"] dd').innerText()) === "MWK 9,000");
+});
+await step("who can open reports", async () => {
+  for (const [who, email, pw, allowed] of [["supervisor", "super@cafe92.test", "Super-Pass-2026", true], ["finance", "finance@cafe92.test", "Finance-Pass-2026", true], ["admin", "admin@cafe92.test", "Admin-Pass-2026", true], ["waiter", "waiter@cafe92.test", "Waiter-Pass-2026", false], ["cook", "cook@cafe92.test", "Cook-Pass-2026", false], ["rider", "rider@cafe92.test", "Rider-Pass-2026", false]]) {
+    const c = await newCtx(`10.90.1.${Math.floor(Math.random() * 200) + 1}`);
+    await staffSignIn(c.page, email, pw);
+    await c.page.goto(`${BASE}/staff/reports`);
+    if (allowed) ok(`${who} can open reports`, await visible(c.page, "Orders received"));
+    else {
+      ok(`${who} is blocked from reports`, await visible(c.page, "You can’t open this page"));
+      ok(`${who} has no Reports link`, (await c.page.getByRole("navigation", { name: "Staff" }).getByRole("link", { name: "Reports" }).count()) === 0);
+      const x = await c.page.request.get(`${BASE}/staff/reports/export?section=summary&from=2026-07-01&to=2026-07-03`);
+      ok(`${who} cannot download an export`, x.status() === 403);
+    }
+  }
+  const anon = await newCtx("10.90.2.1");
+  const x = await anon.page.request.get(`${BASE}/staff/reports/export?section=summary&from=2026-07-01&to=2026-07-03`);
+  ok("a signed-out visitor cannot download an export", x.status() === 401 || x.status() === 307 || x.status() === 302 || x.url().includes("login"), String(x.status()));
+});
+
 console.log("\nBrowser health");
 const real = consoleProblems.filter((p) => !/401|403|406|Failed to load resource/.test(p));
 ok("no page errors, hydration errors or console errors", real.length === 0, real.slice(0, 5).join("\n        "));

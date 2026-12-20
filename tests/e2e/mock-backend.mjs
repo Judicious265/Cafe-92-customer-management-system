@@ -126,6 +126,7 @@ const server = http.createServer(async (req, res) => {
     T.notifications.push(n); if (!url.searchParams.get("quiet")) pushChange("notifications", "INSERT", n);
     return json(res, 201, n);
   }
+  if (path === "/__seed/payment" && req.method === "POST") { T.payments.push({ id: id(), status: "verified", ...JSON.parse(bodyText) }); return json(res, 200, {}); }
   if (path === "/__seed/order") {
     const o = JSON.parse(bodyText);
     T.orders.push({ id: randomUUID(), created_at: new Date().toISOString(), ...o });
@@ -396,6 +397,41 @@ const server = http.createServer(async (req, res) => {
     const target = USERS.find((x) => x.id === idp);
     if (req.method === "PUT") { if (!target) return json(res, 404, { msg: "not found" }); if (body.password) target.password = body.password; if (body.ban_duration) target.banned = body.ban_duration !== "none"; return json(res, 200, authUser(target)); }
     if (req.method === "DELETE") { const i = USERS.findIndex((x) => x.id === idp); if (i >= 0) USERS.splice(i, 1); return json(res, 200, {}); }
+  }
+  if (path === "/rest/v1/rpc/analytics_report") {
+    const u = userFromAuth(req); const a = JSON.parse(bodyText || "{}");
+    const fail = (m) => json(res, 400, { code: "P0001", message: m });
+    if (!u || !["supervisor", "manager", "finance", "admin"].includes(u.role)) return fail("C92: You cannot open reports.");
+    if (!a.p_from || !a.p_to) return fail("C92: Choose a start and an end date.");
+    if (a.p_to < a.p_from) return fail("C92: The end date cannot be before the start date.");
+    if ((Date.parse(a.p_to) - Date.parse(a.p_from)) / 864e5 > 365) return fail("C92: Choose a period of one year or less.");
+    const local = (iso) => new Date(new Date(iso).getTime() + 2 * 3600e3);
+    const ld = (iso) => local(iso).toISOString().slice(0, 10);
+    const inR = (iso) => iso && ld(iso) >= a.p_from && ld(iso) <= a.p_to;
+    const ords = T.orders.filter((o) => inR(o.created_at));
+    const live = ords.filter((o) => o.status !== "cancelled");
+    const pays = T.payments.filter((p) => ["verified", "refunded"].includes(p.status) && inR(p.verified_at));
+    const days = []; for (let d = a.p_from; d <= a.p_to; d = new Date(Date.parse(d) + 864e5).toISOString().slice(0, 10)) days.push(d);
+    const itemsOf = (st) => { const m = {}; for (const o of live) for (const i of o.order_items ?? []) if (i.station === st && i.status !== "cancelled") { const k = i.item_name; m[k] ??= { name: k, quantity: 0, revenue: 0 }; m[k].quantity += i.quantity; m[k].revenue += (i.unit_price ?? 0) * i.quantity; } return Object.values(m).sort((x, y) => y.quantity - x.quantity || y.revenue - x.revenue).slice(0, 10); };
+    const hours = Array(24).fill(0); for (const o of live) hours[local(o.created_at).getUTCHours()]++;
+    const revenue = pays.reduce((n, p) => n + Number(p.amount), 0);
+    const refunds = T.payment_transactions.filter((t) => t.kind === "refund" && inR(t.created_at)).reduce((n, t) => n + Number(t.amount), 0);
+    const byM = {}; for (const p of pays) { byM[p.method] ??= { method: p.method, amount: 0, count: 0 }; byM[p.method].amount += Number(p.amount); byM[p.method].count++; }
+    const byType = {}; for (const o of live) byType[o.type] = (byType[o.type] ?? 0) + 1;
+    const wm = {}; for (const o of live.filter((x) => x.assigned_waiter_id && x.type === "dine_in")) { const e = T.employees.find((x) => x.id === o.assigned_waiter_id); wm[o.assigned_waiter_id] ??= { id: o.assigned_waiter_id, name: e?.full_name, orders: 0, served: 0, sales: 0, avg_serve_minutes: null }; const w = wm[o.assigned_waiter_id]; w.orders++; w.sales += Number(o.total); if (["served", "completed"].includes(o.status)) w.served++; }
+    const open = ["pending", "received", "confirmed", "preparing", "ready", "out_for_delivery"];
+    const custs = new Set(live.map((o) => o.customer_id));
+    return json(res, 200, { from: a.p_from, to: a.p_to,
+      totals: { received: live.length, completed: live.filter((o) => ["served", "delivered", "completed"].includes(o.status)).length, cancelled: ords.length - live.length,
+        in_progress: live.filter((o) => open.includes(o.status)).length, open_now: T.orders.filter((o) => open.includes(o.status)).length,
+        avg_order_value: live.length ? Math.round(live.reduce((n, o) => n + Number(o.total), 0) / live.length) : 0, avg_prep_minutes: null, avg_serve_minutes: null, avg_delivery_minutes: null,
+        revenue, refunds, net_revenue: revenue - refunds, payments: pays.length, unpaid_served: 0 },
+      by_type: byType,
+      daily: days.map((d) => ({ day: d, orders: live.filter((o) => ld(o.created_at) === d).length, revenue: pays.filter((p) => ld(p.verified_at) === d).reduce((n, p) => n + Number(p.amount), 0), new_customers: 0 })),
+      hours, meals: itemsOf("kitchen"), drinks: itemsOf("bar"), categories: [],
+      customers: { new_customers: 0, ordering_customers: custs.size, returning_customers: 0, repeat_in_period: 0 },
+      waiters: Object.values(wm), riders: [],
+      payments: { by_method: Object.values(byM), failed: 0, waiting_amount: 0, waiting_count: 0 }, feedback: { count: 0, average: null, complaints: 0 } });
   }
   if (path === "/rest/v1/rpc/my_notifications" || path === "/rest/v1/rpc/ack_notifications") {
     const u = userFromAuth(req); const a = JSON.parse(bodyText || "{}");

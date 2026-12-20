@@ -1,7 +1,5 @@
 "use client";
 
-import { Button } from "@/components/ui/button";
-
 export function PrintButton() {
-  return <Button type="button" onClick={() => window.print()}>Print</Button>;
+  return <button type="button" onClick={() => window.print()} className="h-9 rounded-lg border border-border bg-surface px-3 text-sm">Print</button>;
 }

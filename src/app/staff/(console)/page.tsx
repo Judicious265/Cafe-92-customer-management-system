@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { AccessDenied } from "@/components/staff/access-denied";
-import { BAR_ROLES, ADMIN_ROLES, DELIVERY_ADMIN_ROLES, FINANCE_ROLES, OVERVIEW_ROLES, KITCHEN_ROLES, RIDER_ROLES, ROLE_LABELS, TABLE_ADMIN_ROLES, WAITER_ROLES, checkStaff } from "@/lib/staff/session";
+import { BAR_ROLES, ADMIN_ROLES, DELIVERY_ADMIN_ROLES, FINANCE_ROLES, OVERVIEW_ROLES, REPORT_ROLES, KITCHEN_ROLES, RIDER_ROLES, ROLE_LABELS, TABLE_ADMIN_ROLES, WAITER_ROLES, checkStaff } from "@/lib/staff/session";
 
 export const metadata: Metadata = { title: "Home" };
 
@@ -16,6 +16,7 @@ export default async function StaffHome() {
       <p className="mt-1 text-muted-foreground">Signed in as {ROLE_LABELS[staff.role]}.</p>
       <div className="mt-6 flex flex-wrap gap-3">
         {OVERVIEW_ROLES.includes(staff.role) && <Button asChild><Link href="/staff/overview">Operations overview</Link></Button>}
+        {REPORT_ROLES.includes(staff.role) && <Button asChild variant="outline"><Link href="/staff/reports">Reports</Link></Button>}
         {ADMIN_ROLES.includes(staff.role) && <Button asChild variant="outline"><Link href="/staff/admin">Administration</Link></Button>}
         {WAITER_ROLES.includes(staff.role) && <Button asChild><Link href="/staff/waiter">Dine-in orders</Link></Button>}
         {KITCHEN_ROLES.includes(staff.role) && <Button asChild><Link href="/staff/kitchen">Kitchen board</Link></Button>}

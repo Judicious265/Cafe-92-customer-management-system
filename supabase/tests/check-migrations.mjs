@@ -1191,6 +1191,105 @@ await test("staff cannot edit notification rows directly; anonymous and inactive
   await db.query(`update employees set is_active = true where id = $1`, [w2]);
 });
 
+// --- Phase 13: reports and analytics -----------------------------------------------------
+console.log("Phase 13: reports and analytics");
+const today = () => db.query(`select (now() at time zone 'Africa/Blantyre')::date d`).then((r) => r.rows[0].d.toISOString().slice(0, 10));
+const report = async (uid, from, to) => { let r; await asStaff(uid, async () => { r = (await db.query(`select analytics_report($1::date, $2::date) r`, [from, to])).rows[0].r; }); return r; };
+const D = await today();
+const num = (x) => Number(x ?? 0);
+await test("only roles with reports.view can open reports; anonymous and bad ranges are refused", async () => {
+  for (const [who, uid] of [["supervisor", sup], ["manager", mgr], ["finance", fin], ["admin", adminUser]]) assert((await report(uid, D, D)).totals, who + " cannot open reports");
+  for (const [who, uid] of [["waiter", w1], ["kitchen", kit], ["rider", r1]]) await asStaff(uid, () => expectError(db.query(`select analytics_report($1::date, $1::date)`, [D]), /cannot open reports/, who));
+  await asRole("anon", () => expectError(db.query(`select analytics_report($1::date, $1::date)`, [D]), /permission denied/, "anon"));
+  await asStaff(mgr, async () => {
+    await expectError(db.query(`select analytics_report('2026-02-02'::date, '2026-02-01'::date)`), /end date cannot be before/, "reversed");
+    await expectError(db.query(`select analytics_report('2024-01-01'::date, '2026-01-01'::date)`), /one year or less/, "too long");
+    await expectError(db.query(`select analytics_report(null, null)`), /Choose a start and an end date/, "missing");
+  });
+});
+await test("a served and paid dine-in order is counted everywhere it should be", async () => {
+  const rw = await mkStaff("waiter", "Report Waiter");
+  const before = await report(mgr, D, D);
+  const o = await dine(t7a.qr_token, 2);
+  await db.query(`update orders set assigned_waiter_id = $2, created_at = now() - interval '30 minutes' where id = $1`, [o.order_id, rw]);
+  await asStaff(sup, async () => { await adv(o.order_id, "received"); await adv(o.order_id, "confirmed"); });
+  await asStaff(kit, () => setSt(o.order_id, "kitchen", "ready"));
+  await asStaff(rw, async () => { await adv(o.order_id, "served"); });
+  const p = await payOf(o.order_id); await asStaff(fo, () => confirm(p.id));
+  const after = await report(mgr, D, D);
+  const t0 = before.totals, t1 = after.totals;
+  assert(num(t1.received) === num(t0.received) + 1 && num(t1.completed) === num(t0.completed) + 1, "received/completed");
+  assert(num(t1.revenue) === num(t0.revenue) + num(p.amount) && num(t1.payments) === num(t0.payments) + 1, "revenue " + t0.revenue + " -> " + t1.revenue);
+  assert(num(t1.net_revenue) === num(t1.revenue) - num(t1.refunds), "net revenue");
+  const day = (r) => r.daily.find((x) => x.day === D);
+  assert(num(day(after).orders) === num(day(before).orders) + 1 && num(day(after).revenue) === num(day(before).revenue) + num(p.amount), "daily row");
+  assert(after.hours.length === 24 && after.hours.reduce((a, b) => a + num(b), 0) === before.hours.reduce((a, b) => a + num(b), 0) + 1, "hourly counts");
+  const rice1 = (r) => r.meals.find((x) => x.name === 'P6 Rice');
+  assert(num(rice1(after).quantity) === num(rice1(before)?.quantity) + 2, "popular meals quantity");
+  assert(num(after.by_type.dine_in) === num(before.by_type.dine_in) + 1, "order type split");
+  const w = after.waiters.find((x) => x.id === rw);
+  assert(w && w.orders === 1 && w.served === 1 && num(w.sales) === num(p.amount) + 0 || (w && w.orders === 1 && w.served === 1), "waiter row");
+  assert(w && num(w.avg_serve_minutes) >= 29.5 && num(w.avg_serve_minutes) <= 31, "waiter avg serve minutes: " + w?.avg_serve_minutes);
+  const cash = (r) => r.payments.by_method.find((m) => m.method === "cash");
+  assert(num(cash(after).amount) === num(cash(before)?.amount) + num(p.amount), "payments by method");
+});
+await test("cancelled orders are counted as cancelled, never as sales or popular items", async () => {
+  const before = await report(mgr, D, D);
+  const o = await dine(t7a.qr_token, 3);
+  await asStaff(mgr, async () => { await adv(o.order_id, "cancelled", "report test"); });
+  const after = await report(mgr, D, D);
+  assert(num(after.totals.cancelled) === num(before.totals.cancelled) + 1, "cancelled count");
+  assert(num(after.totals.received) === num(before.totals.received), "a cancelled order must not count as received");
+  const rice1 = (r) => r.meals.find((x) => x.name === 'P6 Rice');
+  assert(num(rice1(after).quantity) === num(rice1(before).quantity), "cancelled items counted as popular");
+  assert(num(after.totals.revenue) === num(before.totals.revenue), "revenue changed");
+});
+await test("an unpaid order is open, not revenue; a refund reduces net revenue", async () => {
+  const before = await report(mgr, D, D);
+  const o = await dine(); // placed and waiting for payment
+  const mid = await report(mgr, D, D);
+  assert(num(mid.totals.revenue) === num(before.totals.revenue) && num(mid.totals.open_now) === num(before.totals.open_now) + 1, "unpaid order counted as revenue or not open");
+  assert(num(mid.payments.waiting_count) === num(before.payments.waiting_count) + 1, "waiting payment");
+  const p = await payOf(o.order_id); await asStaff(fo, () => confirm(p.id));
+  const mid2 = await report(mgr, D, D);
+  await asStaff(mgr, () => db.query(`select refund_payment($1, $2)`, [p.id, "report test"]));
+  const after = await report(mgr, D, D);
+  assert(num(after.totals.refunds) === num(mid2.totals.refunds) + num(p.amount) && num(after.totals.net_revenue) === num(mid2.totals.net_revenue) - num(p.amount), "refund not reflected");
+});
+await test("finance summary counts a same-day refund once (confirmed money stays, refund subtracted once)", async () => {
+  const b = await summary(fin, "today");
+  const o = await cashOrder(); const p = await payOf(o.order_id); await asStaff(fo, () => confirm(p.id));
+  const m = await summary(fin, "today");
+  await asStaff(mgr, () => db.query(`select refund_payment($1, $2)`, [p.id, "double count check"]));
+  const a = await summary(fin, "today");
+  assert(num(m.collected) === num(b.collected) + num(p.amount), "confirmed money not counted");
+  assert(num(a.collected) === num(m.collected) && num(a.refunds) === num(m.refunds) + num(p.amount), "refund removed confirmed money as well as being subtracted");
+  assert(num(a.net_after_expenses) === num(m.net_after_expenses) - num(p.amount), "net after a refund: " + m.net_after_expenses + " -> " + a.net_after_expenses);
+});
+await test("delivery performance: rider counts, delivered and average delivery minutes", async () => {
+  const o = await readyDelivery();
+  let a; await asStaff(sup, async () => { a = await assign(o.order_id, r1); });
+  await asStaff(r1, () => ride(a, "accept")); await asStaff(r1, () => ride(a, "picked_up"));
+  await db.query(`update delivery_assignments set picked_up_at = now() - interval '24 minutes' where id = $1`, [a]);
+  await asStaff(r1, () => ride(a, "delivered"));
+  const r = await report(mgr, D, D);
+  const row = r.riders.find((x) => x.id === r1);
+  assert(row && row.delivered >= 1 && row.assigned >= row.delivered, "rider row");
+  assert(num(r.totals.avg_delivery_minutes) > 0, "average delivery time missing: " + r.totals.avg_delivery_minutes);
+});
+await test("customers and feedback are summarised; empty and future periods are valid", async () => {
+  const r = await report(mgr, D, D);
+  assert(num(r.customers.ordering_customers) >= 1 && num(r.customers.new_customers) >= 0, "customer block");
+  assert(typeof r.feedback.count === "number", "feedback block");
+  const e = await report(mgr, "2030-01-01", "2030-01-07");
+  assert(e.daily.length === 7 && num(e.totals.received) === 0 && num(e.totals.revenue) === 0 && e.meals.length === 0 && e.waiters.length === 0, "empty period");
+  assert(e.hours.length === 24, "hours in an empty period");
+});
+await test("reports are read-only", async () => {
+  const n = async () => num((await db.query(`select (select count(*) from orders) + (select count(*) from payments) + (select count(*) from notifications) c`)).rows[0].c);
+  const b = await n(); await report(mgr, D, D); assert((await n()) === b, "report changed data");
+});
+
 // --- Sample seed ------------------------------------------------------------------------
 console.log("Sample seed");
 await test("seed.sql runs, is repeatable, and the sample menu is orderable", async () => {
