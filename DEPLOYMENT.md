@@ -1,0 +1,74 @@
+# Going live: Cafe 92 on Vercel and Supabase
+
+Do these in order. Nothing here needs you to share a key with anyone: keys go into Vercel and into your own `.env.local` only.
+
+## 1. Supabase (database)
+
+1. Create the project (done) and open **SQL Editor**.
+2. Run `supabase/all-migrations.sql` once on a new project. If you already ran some migrations, run only the new ones, in order: `009` to `014`.
+   `014_security_hardening.sql` removes privileges the public API roles do not need. Run it last.
+3. Optional sample data: `supabase/seed.sql`. Replace sample menu, prices, areas and tables with the real Cafe 92 values.
+4. **Authentication → Providers → Email**: keep email sign-in on (staff use it). Turn **Allow new users to sign up** off, so nobody can create their own staff account.
+5. **Authentication → Rate limits**: leave the defaults on.
+6. **Database → Replication**: Realtime must be on for `notifications`, `orders`, `order_items` and `delivery_assignments` (migration 002 does this; check it).
+7. **Project settings → API**: copy the Project URL, the `anon` public key and the `service_role` key. The `service_role` key bypasses every rule. It goes only into Vercel's server settings below and is never pasted into chat, email or code.
+
+## 2. First administrator
+
+Staff accounts are made by an administrator, so the very first one is made by you:
+
+1. **Authentication → Users → Add user**: your email and a strong password (tick "Auto confirm").
+2. In the SQL editor, run `supabase/create-staff.sql` after editing three values: the full name, your email, and the role (change `'waiter'` to `'admin'`).
+3. Sign in at `/staff/login`, open **Administration → Staff accounts**, and create everyone else there (waiters, kitchen, bar, riders, finance, supervisor, manager). The page shows a temporary password once; hand it over in person.
+
+## 3. Vercel (website)
+
+Project settings → **Environment Variables**, for Production (and Preview if you use it):
+
+| Name | Value | Visible to browsers? |
+|---|---|---|
+| `NEXT_PUBLIC_SUPABASE_URL` | Project URL | yes (public) |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | the `anon` key | yes (public) |
+| `NEXT_PUBLIC_SITE_URL` | your live address, e.g. `https://cafe92.example.com` (https, no trailing slash) | yes (public) |
+| `SUPABASE_SERVICE_ROLE_KEY` | the `service_role` key | **no, server only** |
+| `CUSTOMER_SESSION_SECRET` | a long random string: `openssl rand -base64 48` | **no, server only** |
+| `AT_USERNAME`, `AT_API_KEY` | Africa's Talking (use `sandbox` while testing) | **no, server only** |
+| `AT_SENDER_ID` | optional approved sender name | no |
+
+Never put the service-role key or the Africa's Talking key into a variable that starts with `NEXT_PUBLIC_`; those are shipped to every visitor.
+After changing variables, **redeploy** (Deployments → the latest → Redeploy). `NEXT_PUBLIC_` values are baked in at build time.
+
+Also: Vercel account → enable 2FA; GitHub → make the repository **private** (Settings → General → Danger zone → Change visibility).
+
+## 4. Test it live (from your own computer)
+
+```
+npm install
+cp .env.example .env.local        # fill in the same Supabase values (public ones are enough for the smoke test)
+node --env-file=.env.local scripts/smoke-live.mjs https://your-site.vercel.app
+```
+
+It checks the security headers, that staff and customer pages need a sign-in, that no secret key is in the website, and that anonymous visitors cannot read or change orders, payments, customers or staff through your Supabase API. Every line should say PASS. If one says FAIL, the line explains what to fix; paste that line (never a key) to get help.
+
+## 5. Walk through it once as each person
+
+1. Customer: register, order a drink for delivery, watch the status change.
+2. Waiter, kitchen, bar, finance, rider, supervisor, manager, administrator: sign in and do one real step each. Use the sample data, not a real customer's money.
+3. Pay with each method once (cash, Airtel Money, TNM Mpamba, bank transfer) and confirm that electronic payments need a reference and are confirmed by finance.
+4. Africa's Talking: register with a real phone number to receive the SMS code. While your account is on `sandbox`, messages only appear in the Africa's Talking simulator.
+5. Reports: open **Reports** and download a CSV.
+
+## 6. Before you tell customers
+
+- Replace sample content in **Administration** (menu, prices, delivery areas and fees, hours, payment instructions, alcohol notice).
+- Print the table QR codes (**Table QR codes**) and test one with a phone.
+- Add your own domain in Vercel (Domains), then update `NEXT_PUBLIC_SITE_URL` and redeploy.
+- Supabase: take a backup before opening (Database → Backups; paid plans have daily backups, the free plan does not, so export the database from time to time).
+
+## Known limits
+
+- Passwords for staff are reset by an administrator; staff cannot change their own yet.
+- Menu and banner pictures use web links; uploading from the admin pages is not built yet.
+- Discounts and promotions are stored but not applied to orders.
+- No automatic emails or scheduled reports. CSV exports are manual.
+- The automated tests use stand-ins for Supabase and Africa's Talking; the live smoke test above is how you confirm the real ones.

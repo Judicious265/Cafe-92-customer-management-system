@@ -16,7 +16,7 @@ Next.js (App Router) + TypeScript + Tailwind v4 + Supabase. Built phase by phase
    - `supabase/migrations/007_staff_orders.sql` (staff order functions, table sessions, new-order notifications, closes a staff-update loophole)
    - `supabase/migrations/008_kitchen_bar.sql` (station tickets, station progress, stock switch, tighter staff read access)
 4. Optional sample data: run `supabase/seed.sql` in the SQL editor (placeholder menu, prices, delivery areas and tables; edit them to the real Cafe 92 values before launch).
-5. `npm run dev`, then open http://localhost:3000 and http://localhost:3000/design
+5. `npm run dev`, then open http://localhost:3000
 
 ## Structure
 
@@ -149,6 +149,17 @@ Run `supabase/migrations/013_analytics.sql` (after 012). Open **Reports** (`/sta
 - **Fix included**: the Phase 10 sales summary subtracted a same-day refund twice (once by dropping the payment, once as a refund). Confirmed money now keeps refunded payments and the refund is subtracted once.
 - **Not included yet**: PDF or Excel files (CSV opens in Excel), scheduled emailed reports, and comparison with the previous period.
 
+## Security and deployment (Phase 14)
+
+Run `supabase/migrations/014_security_hardening.sql` (after 013), then follow **DEPLOYMENT.md**.
+
+- **Least privilege in the database**: the public API roles used to hold every privilege on every table and relied on row-level security alone. Now visitors can only read the public menu content, signed-in staff can only edit what the admin pages edit, and customer accounts, sign-in codes, sessions and rate limits are server-only. New tables start closed. An automated audit (`npm run db:check`) fails if a table loses row-level security, a privileged function loses its pinned `search_path`, a server-only function becomes callable from the browser, or any role gains write access it should not have.
+- **Browser protection**: a Content-Security-Policy limits scripts and connections to this site and your Supabase project, plus clickjacking, content-sniffing, referrer, permissions and HSTS headers. Staff, account, order and checkout pages are never cached. Search engines are told to skip them (`robots.txt` and `noindex`).
+- **Already in place from earlier phases**: salted password and PIN hashing, signed httpOnly session cookies, rate limits that fail closed, one-time SMS codes, server-side permission checks on every action and again in the database, an append-only audit log, and no secret keys in browser code (checked by the smoke test).
+- **Removed**: the `/design` preview page.
+- **Live smoke test**: `node --env-file=.env.local scripts/smoke-live.mjs https://your-site` checks the deployed site and your real Supabase project (public key only, read-only, never prints keys). `--site-only` skips the Supabase part.
+- **Dependencies**: `npm audit --omit=dev` reports 0 known vulnerabilities at the time of this phase. Re-run it before each release.
+
 ## Testing
 
 - `npm test` unit tests for phone, validation, tokens and the SMS client.
@@ -159,5 +170,4 @@ Run `supabase/migrations/013_analytics.sql` (after 012). Open **Reports** (`/sta
 
 - Brand colours default to the Cafe 92 logo palette and are overridable via `restaurant_settings.theme`.
 - Fonts (Inter, Playfair Display) are self-hosted from `src/app/fonts`.
-- `/design` is a style preview and will be removed before launch.
 - Never import `src/lib/supabase/admin.ts` or `src/lib/env.ts` (server part) from client components.

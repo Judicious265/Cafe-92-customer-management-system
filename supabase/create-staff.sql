@@ -6,7 +6,7 @@
 --   2. Edit the three values below and run this script in the SQL editor.
 --
 -- Roles: waiter, kitchen, bartender, delivery, finance, supervisor, manager, admin
--- (Screens so far: waiter, kitchen, bartender, supervisor, manager and admin. Delivery and finance arrive in later phases.)
+-- Every role has its screens now. After the first admin exists, create other staff in the app under Administration > Staff accounts instead of using this script.
 -- Run it again with a different role to change someone's role. To remove access, set is_active = false.
 
 insert into employees (id, full_name, role_id)

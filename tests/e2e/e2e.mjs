@@ -1315,6 +1315,28 @@ await step("who can open reports", async () => {
   ok("a signed-out visitor cannot download an export", x.status() === 401 || x.status() === 307 || x.status() === 302 || x.url().includes("login"), String(x.status()));
 });
 
+console.log("\nSecurity hardening (Phase 14)");
+await step("security headers, no design page, robots", async () => {
+  const r = await fetch(`${BASE}/`, { redirect: "manual" });
+  const csp = r.headers.get("content-security-policy") ?? "";
+  ok("CSP limits scripts and connections to this site and the project's Supabase", /default-src 'self'/.test(csp) && /connect-src 'self' http:\/\/localhost:54398 ws:\/\/localhost:54398/.test(csp) && /frame-ancestors 'none'/.test(csp) && /object-src 'none'/.test(csp), csp);
+  ok("no remote scripts are allowed", !/script-src[^;]*https?:/.test(csp));
+  ok("clickjacking, sniffing, referrer and permissions headers", r.headers.get("x-frame-options") === "DENY" && r.headers.get("x-content-type-options") === "nosniff" && !!r.headers.get("referrer-policy") && /camera=\(\)/.test(r.headers.get("permissions-policy") ?? ""));
+  ok("HSTS is sent", /max-age=\d{7,}/.test(r.headers.get("strict-transport-security") ?? ""));
+  ok("the framework banner is hidden", !r.headers.get("x-powered-by"));
+  ok("/design is gone", (await fetch(`${BASE}/design`)).status === 404);
+  const login = await fetch(`${BASE}/staff/login`);
+  ok("staff pages are never cached", /no-store/.test(login.headers.get("cache-control") ?? ""));
+  const robots = await (await fetch(`${BASE}/robots.txt`)).text();
+  ok("robots.txt hides staff, account and order pages", /Disallow: \/staff/.test(robots) && /Disallow: \/account/.test(robots) && /Disallow: \/order/.test(robots));
+});
+await step("the live smoke-test script passes against this site", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const run = spawnSync("node", ["scripts/smoke-live.mjs", BASE, "--site-only"], { encoding: "utf8", env: { ...process.env } });
+  ok("scripts/smoke-live.mjs --site-only exits cleanly", run.status === 0, (run.stdout + run.stderr).split("\n").filter((l) => /FAIL|rror/.test(l)).join(" | "));
+  ok("it never prints a key", !/eyJ[A-Za-z0-9_-]{20,}/.test(run.stdout + run.stderr));
+});
+
 console.log("\nBrowser health");
 const real = consoleProblems.filter((p) => !/401|403|406|Failed to load resource/.test(p));
 ok("no page errors, hydration errors or console errors", real.length === 0, real.slice(0, 5).join("\n        "));

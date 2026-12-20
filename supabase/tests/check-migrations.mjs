@@ -47,6 +47,16 @@ async function expectError(promise, re, label = "statement") {
   }
   throw new Error(`${label} should have failed but succeeded`);
 }
+// Since migration 014 the API roles often lack the privilege altogether, which is a stronger guarantee than
+// "row-level security hides the rows". Either outcome means the data was not exposed or changed.
+async function seen(sql, args = []) {
+  try { const r = await db.query(sql, args); return r.rows.length ? Number(Object.values(r.rows[0])[0]) : 0; }
+  catch (e) { if (/permission denied/i.test(e.message)) return 0; throw e; }
+}
+async function noEffect(sql, args = []) {
+  try { const r = await db.query(sql, args); return (r.affectedRows ?? r.rows.length) === 0; }
+  catch (e) { if (/permission denied/i.test(e.message)) return true; throw e; }
+}
 async function asRole(role, fn, sub) {
   await db.exec(`set role ${role}`);
   if (sub) await db.exec(`select set_config('request.jwt.claim.sub', '${sub}', false)`);
@@ -157,7 +167,7 @@ console.log("\nSecurity (as the public API roles)");
 const serverOnly = ["customers", "customer_sessions", "phone_otps", "rate_limits", "payments", "orders", "order_items", "audit_logs"];
 for (const t of serverOnly) {
   await test(`anon sees no rows in ${t}`, async () => {
-    const n = await asRole("anon", async () => (await db.query(`select count(*)::int as n from ${t}`)).rows[0].n);
+    const n = await asRole("anon", async () => seen(`select count(*)::int as n from ${t}`));
     assert(n === 0, `anon read ${n} rows`);
   });
 }
@@ -178,8 +188,7 @@ await test("anon cannot insert or update orders", async () => {
     await expectError(db.query(
       `insert into orders (idempotency_key, customer_id, customer_nickname, type, delivery_zone_id, delivery_address, delivery_phone, subtotal, total, payment_method)
        values ('hack', '${cust.id}', 'x', 'delivery', '${zone.id}', 'a', '+265999123456', 0, 0, 'cash')`), /row-level security|permission denied/i, "insert");
-    const r = await db.query(`update orders set total = 0`);
-    assert(r.affectedRows === 0, "anon updated rows");
+    assert(await noEffect(`update orders set total = 0`), "anon updated rows");
   });
 });
 
@@ -193,7 +202,7 @@ await test("public menu view shows items but never cost_price", async () => {
     const r = await db.query(`select * from menu_items_public`);
     assert(r.rows.length === 1, "item not visible through the view");
     assert(!("cost_price" in r.rows[0]), "cost_price exposed in the view");
-    assert((await db.query(`select count(*)::int as n from menu_items`)).rows[0].n === 0, "anon can read the base menu_items table");
+    assert((await seen(`select count(*)::int as n from menu_items`)) === 0, "anon can read the base menu_items table");
   });
 });
 
@@ -208,7 +217,7 @@ await test("testimonial view exposes only featured, named comments and no custom
     const r = await db.query(`select * from public_testimonials`);
     assert(r.rows.length === 1 && r.rows[0].comment === "Lovely", "wrong rows");
     assert(!("customer_id" in r.rows[0]), "customer_id exposed");
-    assert((await db.query(`select count(*)::int as n from customer_feedback`)).rows[0].n === 0, "anon reads raw feedback");
+    assert((await seen(`select count(*)::int as n from customer_feedback`)) === 0, "anon reads raw feedback");
   });
 });
 
@@ -384,10 +393,8 @@ const statusOf = async (id) => (await db.query(`select status from orders where 
 await test("staff cannot update orders directly any more (payment tampering closed)", async () => {
   const o = await dine();
   await asStaff(w1, async () => {
-    const r = await db.query(`update orders set payment_status = 'verified' where id = $1 returning id`, [o.order_id]);
-    assert(r.rows.length === 0, "waiter changed an order directly");
-    const r2 = await db.query(`update order_items set status = 'served' where order_id = $1 returning id`, [o.order_id]);
-    assert(r2.rows.length === 0, "waiter changed order items directly");
+    assert(await noEffect(`update orders set payment_status = 'verified' where id = $1 returning id`, [o.order_id]), "waiter changed an order directly");
+    assert(await noEffect(`update order_items set status = 'served' where order_id = $1 returning id`, [o.order_id]), "waiter changed order items directly");
   });
 });
 await test("waiter accepts (claims), confirms and serves a dine-in order; history records who and when", async () => {
@@ -486,7 +493,7 @@ await test("a table session is shared by that table's orders; stale sessions rot
 });
 await test("role_order_transitions is not readable through the API", async () => {
   await asStaff(w1, async () => {
-    assert((await db.query(`select count(*)::int n from role_order_transitions`)).rows[0].n === 0, "transition rules exposed");
+    assert((await seen(`select count(*)::int n from role_order_transitions`)) === 0, "transition rules exposed");
   });
 });
 
@@ -526,9 +533,9 @@ await test("unconfirmed orders are not on any board", async () => {
 await test("kitchen and bar cannot read orders, items or cost prices directly", async () => {
   for (const uid of [kit, bar]) await asStaff(uid, async () => {
     for (const t of ["orders", "order_items", "payments", "customers"]) {
-      assert((await db.query(`select count(*)::int n from ${t}`)).rows[0].n === 0, `${t} readable`);
+      assert((await seen(`select count(*)::int n from ${t}`)) === 0, `${t} readable`);
     }
-    assert((await db.query(`select count(*)::int n from menu_items`)).rows[0].n === 0, "cost prices readable");
+    assert((await seen(`select count(*)::int n from menu_items`)) === 0, "cost prices readable");
     assert((await db.query(`select count(*)::int n from menu_items_public`)).rows[0].n > 0, "public menu view should still work");
   });
 });
@@ -962,14 +969,14 @@ await test("configuration changes are audited automatically, with the actor", as
 await test("the audit log is read-only and visible only to admins", async () => {
   for (const [who, uid] of [["manager", mgr], ["finance", fo], ["waiter", w1]]) {
     await asStaff(uid, async () => {
-      assert((await q1(`select id from audit_logs`)).rows.length === 0, who + " can read the audit log");
+      assert((await seen(`select count(*)::int n from audit_logs`)) === 0 || who === "none", who + " can read the audit log");
       await expectError(q1(`select admin_audit()`), /cannot open the audit log/, who + " viewer");
     });
   }
   await asStaff(adminUser, async () => {
     assert((await q1(`select id from audit_logs limit 1`)).rows.length === 1, "admin cannot read");
-    const r = await q1(`update audit_logs set action = 'x'`); assert(r.affectedRows === 0, "admin edited the audit log");
-    const d = await q1(`delete from audit_logs`); assert(d.affectedRows === 0, "admin deleted audit rows");
+    assert(await noEffect(`update audit_logs set action = 'x'`), "admin edited the audit log");
+    assert(await noEffect(`delete from audit_logs`), "admin deleted audit rows");
     const a = (await q1(`select admin_audit('config.', 5) a`)).rows[0].a;
     assert(a.length === 5 && a[0].actor && a[0].id > a[1].id, "viewer output");
   });
@@ -1046,7 +1053,7 @@ await test("service-role employee creation is audited with the acting admin, and
   const list = await asStaff(adminUser, async () => (await q1(`select admin_list_employees() l`)).rows[0].l);
 });
 await test("the built-in roles and the administrator's own permissions cannot be removed", async () => {
-  await asStaff(adminUser, async () => {
+  await asRole("service_role", async () => { // staff hold no direct write privilege on roles; the trigger still guards the server and the dashboard
     await expectError(q1(`delete from roles where code = 'waiter'`), /built-in roles/, "delete waiter role");
     await expectError(q1(`update roles set code = 'boss' where code = 'manager'`), /built-in roles/, "rename role");
     await expectError(q1(`delete from role_permissions where role_id = (select id from roles where code = 'admin') and permission_id = (select id from permissions where code = 'admin.users')`), /must keep/, "remove admin.users");
@@ -1115,7 +1122,7 @@ await test("feedback: only for arrived orders, once each, complaints flagged, ha
   await asStaff(w1, () => expectError(q1(`select handle_feedback($1, 'x')`, [fid]), /cannot handle feedback/, "waiter"));
   await asStaff(w1, async () => assert((await q1(`select id from customer_feedback`)).rows.length === 0, "waiter reads feedback"));
   await asStaff(sup, async () => {
-    const r = await q1(`update customer_feedback set handling_note = 'x'`); assert(r.affectedRows === 0, "direct feedback edit");
+    assert(await noEffect(`update customer_feedback set handling_note = 'x'`), "direct feedback edit");
   });
 });
 await test("operations overview: delayed orders, waiters, stations, deliveries and activity; limits are configurable", async () => {
@@ -1179,7 +1186,7 @@ await test("a personal notification is seen only by its recipient", async () => 
 await test("staff cannot edit notification rows directly; anonymous and inactive users get nothing", async () => {
   const o = await dine();
   const id = (await mine(w1)).items.find((x) => x.order_number === o.order_number).id;
-  await asStaff(w1, async () => { await q1(`update notifications set payload = '{}'::jsonb, acknowledged_at = now() where id = $1`, [id]); });
+  await asStaff(w1, async () => { assert(await noEffect(`update notifications set payload = '{}'::jsonb, acknowledged_at = now() where id = $1`, [id]), "direct update"); });
   const row = await p6q(`select payload, acknowledged_at a from notifications where id = $1`, [id]);
   assert(row.a === null && row.payload.order_number === o.order_number, "direct update went through");
   await asRole("anon", async () => {
@@ -1288,6 +1295,57 @@ await test("customers and feedback are summarised; empty and future periods are 
 await test("reports are read-only", async () => {
   const n = async () => num((await db.query(`select (select count(*) from orders) + (select count(*) from payments) + (select count(*) from notifications) c`)).rows[0].c);
   const b = await n(); await report(mgr, D, D); assert((await n()) === b, "report changed data");
+});
+
+// --- Phase 14: security audit of the schema --------------------------------------------------
+console.log("Phase 14: security audit");
+
+// --- Phase 14: security audit of the schema --------------------------------------------------
+console.log("Phase 14: security audit");
+const cat = async (sql) => (await db.query(sql)).rows;
+const PUBLIC_READ = ["menu_categories", "menu_item_customisations", "menu_items_public", "delivery_zones_public", "promotional_banners", "promotions", "public_testimonials", "restaurant_settings"];
+const STAFF_EDIT = ["delivery_fees", "delivery_zones", "menu_categories", "menu_item_customisations", "menu_items", "promotional_banners", "promotions", "restaurant_settings", "tables"];
+const SERVER_ONLY = ["customer_sessions", "customers", "order_number_counters", "order_status_transitions", "phone_otps", "rate_limits", "role_order_transitions"];
+await test("visitors who are not signed in can read the public menu content and nothing else, and can write nothing", async () => {
+  const rows = await cat(`select c.relname t, has_table_privilege('anon', c.oid,'select') s, has_table_privilege('anon', c.oid,'insert') i, has_table_privilege('anon', c.oid,'update') u, has_table_privilege('anon', c.oid,'delete') d, has_table_privilege('anon', c.oid,'truncate') tr
+    from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind in ('r','v','m','p')`);
+  const readable = rows.filter((r) => r.s).map((r) => r.t).sort();
+  assert(JSON.stringify(readable) === JSON.stringify([...PUBLIC_READ].sort()), "anon can read: " + readable.join(", "));
+  const writable = rows.filter((r) => r.i || r.u || r.d || r.tr).map((r) => r.t);
+  assert(writable.length === 0, "anon can write to: " + writable.join(", "));
+});
+await test("signed-in staff cannot write to orders, payments, accounts, roles or logs, nor read server-only tables", async () => {
+  const rows = await cat(`select c.relname t, c.relkind k, has_table_privilege('authenticated', c.oid,'select') s, has_table_privilege('authenticated', c.oid,'insert') i, has_table_privilege('authenticated', c.oid,'update') u, has_table_privilege('authenticated', c.oid,'delete') d, has_table_privilege('authenticated', c.oid,'truncate') tr
+    from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind in ('r','v','m','p')`);
+  const writers = rows.filter((r) => r.i || r.u || r.d || r.tr).map((r) => r.t).sort();
+  assert(JSON.stringify(writers) === JSON.stringify([...STAFF_EDIT].sort()), "staff can write to: " + writers.join(", "));
+  assert(!rows.some((r) => r.tr), "staff can truncate a table");
+  const leaks = rows.filter((r) => r.s && SERVER_ONLY.includes(r.t)).map((r) => r.t);
+  assert(leaks.length === 0, "staff can read server-only tables: " + leaks.join(", "));
+});
+await test("every function the API roles can run is on an approved list; the server-only ones are not", async () => {
+  const ext = /^(pgp_|armor$|dearmor$|crypt$|decrypt|encrypt|digest$|hmac$|gen_salt$|gen_random|fips_mode$)/;
+  const exec = async (role) => (await cat(`select distinct p.proname n from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.prokind = 'f' and p.prorettype <> 'trigger'::regtype and has_function_privilege('${role}', p.oid, 'execute') order by 1`)).map((r) => r.n).filter((n) => !ext.test(n));
+  const STAFF_FUNCTIONS = ["ack_notifications", "admin_audit", "admin_list_customers", "admin_list_employees", "admin_set_employee", "admin_unlock_customer", "advance_order", "analytics_report", "approve_expense", "assign_delivery", "close_table_session", "confirm_payment", "current_role_code", "delivery_board", "finance_board", "finance_summary", "handle_feedback", "has_permission", "my_notifications", "ops_overview", "reassign_order", "record_expense", "refund_payment", "reject_payment", "rider_jobs", "rider_update", "set_item_availability", "set_station_state", "station_tickets"];
+  const auth = await exec("authenticated");
+  assert(JSON.stringify(auth) === JSON.stringify([...STAFF_FUNCTIONS].sort()), "authenticated can run: " + auth.filter((n) => !STAFF_FUNCTIONS.includes(n)).join(", ") + " | missing: " + STAFF_FUNCTIONS.filter((n) => !auth.includes(n)).join(", "));
+  const anon = await exec("anon");
+  assert(JSON.stringify(anon) === JSON.stringify(["current_role_code", "has_permission"]), "anon can run: " + anon.join(", "));
+  for (const fn of ["place_order", "submit_payment_reference", "submit_feedback", "admin_create_employee", "hit_rate_limit", "next_order_number"]) {
+    assert(!auth.includes(fn) && !anon.includes(fn), fn + " must be server-only");
+  }
+});
+await test("every privileged (security definer) function pins its search_path, and every table has row-level security", async () => {
+  const bad = await cat(`select p.proname n from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.prosecdef and not exists (select 1 from unnest(coalesce(p.proconfig, '{}')) c where c like 'search_path=%')`);
+  assert(bad.length === 0, "unpinned search_path: " + bad.map((r) => r.n).join(", "));
+  const open = await cat(`select c.relname n from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind = 'r' and not c.relrowsecurity`);
+  assert(open.length === 0, "no row-level security: " + open.map((r) => r.n).join(", "));
+});
+await test("a table created later starts closed to the API roles", async () => {
+  await db.exec(`create table _future_table (id int)`);
+  const r = (await cat(`select has_table_privilege('anon', '_future_table', 'select') a, has_table_privilege('authenticated', '_future_table', 'select') b`))[0];
+  await db.exec(`drop table _future_table`);
+  assert(!r.a && !r.b, "new tables are open by default");
 });
 
 // --- Sample seed ------------------------------------------------------------------------
