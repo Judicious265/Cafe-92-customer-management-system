@@ -22,8 +22,17 @@ type Overview = {
 const LABELS: Record<string, string> = { pending: "New", received: "Accepted", confirmed: "Confirmed", preparing: "Preparing", ready: "Ready", out_for_delivery: "Out for delivery" };
 const time = new Intl.DateTimeFormat("en-GB", { timeStyle: "short", timeZone: "Africa/Blantyre" });
 
+const TONE: Record<string, string> = {
+  pending: "border-t-accent-2", received: "border-t-accent-2", confirmed: "border-t-accent-2",
+  preparing: "border-t-accent", ready: "border-t-accent-3", out_for_delivery: "border-t-primary",
+};
+
 function Section({ id, title, children }: { id: string; title: string; children: React.ReactNode }) {
-  return <section aria-labelledby={id} className="rounded-lg border border-border bg-surface p-4"><h2 id={id} className="mb-3 text-lg font-semibold">{title}</h2>{children}</section>;
+  return <section aria-labelledby={id} className="rounded-xl border border-border bg-surface p-4 shadow-sm sm:p-5"><h2 id={id} className="mb-3 text-lg font-semibold">{title}</h2>{children}</section>;
+}
+
+function Stat({ label, value, unit }: { label: string; value: React.ReactNode; unit?: string }) {
+  return <div className="rounded-lg bg-muted/60 px-3 py-2"><dt className="text-xs text-muted-foreground">{label}</dt><dd className="text-xl font-semibold">{value}{unit && <span className="ml-1 text-sm font-normal text-muted-foreground">{unit}</span>}</dd></div>;
 }
 
 export default async function OverviewPage() {
@@ -41,9 +50,9 @@ export default async function OverviewPage() {
       <AutoRefresh seconds={20} />
       <h1 className="text-3xl font-semibold">Operations overview</h1>
       <Section id="ov-counts" title="Orders in progress">
-        <ul className="flex flex-wrap gap-3">
+        <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
           {Object.entries(LABELS).map(([k, label]) => (
-            <li key={k} data-count={k} className="min-w-28 rounded-lg border border-border bg-background px-4 py-2"><p className="text-2xl font-semibold">{o.counts[k] ?? 0}</p><p className="text-sm text-muted-foreground">{label}</p></li>
+            <li key={k} data-count={k} className={`rounded-lg border border-border border-t-4 bg-background px-4 py-3 ${TONE[k] ?? ""}`}><p className="text-3xl font-semibold">{o.counts[k] ?? 0}</p><p className="text-sm text-muted-foreground">{label}</p></li>
           ))}
         </ul>
       </Section>
@@ -64,19 +73,23 @@ export default async function OverviewPage() {
       </Section>
       <div className="grid gap-6 lg:grid-cols-2">
         <Section id="ov-waiters" title="Waiters today">
-          <table className="w-full text-sm"><caption className="sr-only">Waiter performance today</caption>
-            <thead><tr className="text-left"><th scope="col" className="p-1">Waiter</th><th scope="col" className="p-1">Open orders</th><th scope="col" className="p-1">Served</th><th scope="col" className="p-1">Avg minutes to serve</th></tr></thead>
-            <tbody>{o.waiters.map((w) => <tr key={w.id} data-waiter={w.name}><th scope="row" className="p-1 text-left font-normal">{w.name}</th><td className="p-1">{w.active_orders}</td><td className="p-1">{w.served_today}</td><td className="p-1">{w.avg_serve_minutes ?? "–"}</td></tr>)}</tbody></table>
+          <div className="overflow-x-auto"><table className="w-full min-w-[20rem] text-sm"><caption className="sr-only">Waiter performance today</caption>
+            <thead><tr className="border-b border-border text-left"><th scope="col" className="p-1">Waiter</th><th scope="col" className="p-1">Open orders</th><th scope="col" className="p-1">Served</th><th scope="col" className="p-1">Avg minutes to serve</th></tr></thead>
+            <tbody>{o.waiters.map((w) => <tr key={w.id} data-waiter={w.name}><th scope="row" className="p-1 text-left font-normal">{w.name}</th><td className="p-1">{w.active_orders}</td><td className="p-1">{w.served_today}</td><td className="p-1">{w.avg_serve_minutes ?? "–"}</td></tr>)}</tbody></table></div>
           {o.waiters.length === 0 && <p className="text-muted-foreground">No active waiters.</p>}
         </Section>
         <Section id="ov-stations" title="Kitchen and bar">
-          <p>Kitchen items waiting: <strong data-station="kitchen">{o.stations.kitchen ?? 0}</strong></p>
-          <p>Bar items waiting: <strong data-station="bar">{o.stations.bar ?? 0}</strong></p>
+          <p>Kitchen items waiting: <strong data-station="kitchen" className="text-xl">{o.stations.kitchen ?? 0}</strong></p>
+          <p className="mt-1">Bar items waiting: <strong data-station="bar" className="text-xl">{o.stations.bar ?? 0}</strong></p>
         </Section>
         <Section id="ov-deliv" title="Deliveries today">
-          <p>Active: <strong>{o.deliveries.active}</strong> · Without a rider: <strong>{o.deliveries.unassigned}</strong></p>
-          <p>Delivered today: <strong>{o.deliveries.delivered_today}</strong> · Failed: <strong>{o.deliveries.failed_today}</strong></p>
-          <p>Average delivery time: <strong>{o.deliveries.avg_delivery_minutes ?? "–"}</strong> min</p>
+          <dl className="grid grid-cols-2 gap-2">
+            <Stat label="Active" value={o.deliveries.active} />
+            <Stat label="Without a rider" value={o.deliveries.unassigned} />
+            <Stat label="Delivered today" value={o.deliveries.delivered_today} />
+            <Stat label="Failed" value={o.deliveries.failed_today} />
+            <Stat label="Average delivery time" value={o.deliveries.avg_delivery_minutes ?? "–"} unit="min" />
+          </dl>
         </Section>
         <Section id="ov-fb" title="Customer feedback (30 days)">
           <p>{o.feedback.count} rating{o.feedback.count === 1 ? "" : "s"} · average <strong>{o.feedback.average ?? "–"}</strong> · {o.feedback.complaints} complaint{o.feedback.complaints === 1 ? "" : "s"}</p>

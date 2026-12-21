@@ -1,7 +1,7 @@
 import { Suspense } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { Clock, MapPin, Phone, Quote, Star } from "lucide-react";
+import { Bike, Clock, MapPin, Phone, QrCode, Quote, Star, UtensilsCrossed } from "lucide-react";
 import { FeaturedFallback, FeaturedSection } from "@/components/site/featured-section";
 import { HeroSlider } from "@/components/site/hero-slider";
 import {
@@ -29,23 +29,50 @@ export default async function Home() {
       {banners.length > 0 ? (
         <HeroSlider banners={banners} />
       ) : (
-        <section className="flex flex-col items-center gap-5 bg-muted px-6 py-20 text-center">
-          <Image src="/logo.jpg" alt="" width={112} height={112} className="rounded-full" priority />
-          <h1 className="text-4xl font-semibold sm:text-5xl">{restaurantInfo.name ?? "Cafe 92"}</h1>
-          <p className="max-w-xl text-lg text-muted-foreground">
-            {restaurantInfo.tagline ?? "Food and drinks, at your table or delivered across Lilongwe."}
-          </p>
+        <section className="relative overflow-hidden bg-gradient-to-br from-primary/10 via-background to-accent-3/20">
+          <div aria-hidden className="absolute inset-x-0 top-0 flex h-1.5">
+            <span className="flex-1 bg-primary" /><span className="flex-1 bg-accent" /><span className="flex-1 bg-accent-3" /><span className="flex-1 bg-accent-2" />
+          </div>
+          <div className="mx-auto flex max-w-6xl flex-col items-center gap-5 px-6 py-14 text-center sm:py-20">
+            <Image src="/logo.jpg" alt="" width={112} height={112} className="rounded-full shadow-lg ring-4 ring-surface" priority />
+            <h1 className="text-4xl font-semibold sm:text-6xl">{restaurantInfo.name ?? "Cafe 92"}</h1>
+            <p className="max-w-xl text-lg text-muted-foreground sm:text-xl">
+              {restaurantInfo.tagline ?? "Food and drinks, at your table or delivered across Lilongwe."}
+            </p>
+            <div className="mt-2 flex w-full flex-col gap-3 sm:w-auto sm:flex-row">
+              <Link href="/menu" className="inline-flex h-13 items-center justify-center rounded-xl bg-primary px-8 text-lg font-semibold text-primary-foreground shadow-md hover:opacity-90">
+                Order now
+              </Link>
+              <a href="#how" className="inline-flex h-13 items-center justify-center rounded-xl border border-border bg-surface px-8 text-lg font-medium hover:bg-muted">
+                How it works
+              </a>
+            </div>
+          </div>
         </section>
       )}
 
-      <section className="mx-auto flex max-w-6xl flex-col gap-3 px-4 py-10 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-        <p className="text-lg font-medium">Hungry? Browse the full menu and order.</p>
-        <Link
-          href="/menu"
-          className="inline-flex h-12 items-center justify-center rounded-lg bg-primary px-6 font-medium text-primary-foreground hover:opacity-90"
-        >
-          View the menu
-        </Link>
+      <section aria-labelledby="how-h" id="how" className="mx-auto max-w-6xl scroll-mt-20 px-4 py-10 sm:px-6">
+        <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <h2 id="how-h" className="text-3xl font-semibold">Order your way</h2>
+          <Link href="/menu" className="inline-flex h-12 items-center justify-center rounded-lg bg-primary px-6 font-medium text-primary-foreground hover:opacity-90">
+            View the menu
+          </Link>
+        </div>
+        <ol className="grid gap-4 md:grid-cols-3">
+          {[
+            { Icon: QrCode, title: "At the restaurant", text: "Scan the QR code on your table, choose your food and drinks, and a waiter brings them to you." },
+            { Icon: Bike, title: "Delivered in Lilongwe", text: "Pick your area, add your address and we bring it to your door. Pay by cash, Airtel Money, TNM Mpamba or bank transfer." },
+            { Icon: UtensilsCrossed, title: "Follow your order", text: "Sign in with a nickname and phone number and watch your order move from the kitchen to your table or door." },
+          ].map(({ Icon, title, text }, i) => (
+            <li key={title} className="flex gap-4 rounded-xl border border-border bg-surface p-5 shadow-sm">
+              <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground"><Icon aria-hidden className="h-6 w-6" /></span>
+              <div>
+                <h3 className="font-sans text-lg font-semibold"><span className="mr-2 text-accent">{i + 1}.</span>{title}</h3>
+                <p className="mt-1 text-sm text-muted-foreground">{text}</p>
+              </div>
+            </li>
+          ))}
+        </ol>
       </section>
 
       <Suspense fallback={<FeaturedFallback />}>

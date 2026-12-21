@@ -1,33 +1,66 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { Button } from "@/components/ui/button";
+import { ArrowRight } from "lucide-react";
 import { AccessDenied } from "@/components/staff/access-denied";
-import { BAR_ROLES, ADMIN_ROLES, DELIVERY_ADMIN_ROLES, FINANCE_ROLES, OVERVIEW_ROLES, REPORT_ROLES, KITCHEN_ROLES, RIDER_ROLES, ROLE_LABELS, TABLE_ADMIN_ROLES, WAITER_ROLES, checkStaff } from "@/lib/staff/session";
+import { StaffNavIcon } from "@/components/staff/nav-icon";
+import { navFor, type NavItem } from "@/lib/staff/nav";
+import { ROLE_LABELS, checkStaff } from "@/lib/staff/session";
+import { cn } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Home" };
+
+function Tile({ item, big }: { item: NavItem; big: boolean }) {
+  return (
+    <Link
+      href={item.href}
+      className={cn(
+        "group flex gap-4 rounded-xl border border-border bg-surface p-5 shadow-sm transition hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+        big ? "min-h-32" : "min-h-24",
+      )}
+    >
+      <span className={cn("flex shrink-0 items-center justify-center rounded-lg", big ? "h-12 w-12 bg-primary text-primary-foreground" : "h-10 w-10 bg-muted text-foreground")}>
+        <StaffNavIcon name={item.icon} className={big ? "h-6 w-6" : "h-5 w-5"} />
+      </span>
+      <span className="flex flex-1 flex-col gap-1">
+        <span className="flex items-center justify-between gap-2 text-lg font-semibold">
+          {item.label}
+          <ArrowRight aria-hidden className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-1" />
+        </span>
+        <span className="text-sm text-muted-foreground">{item.hint}</span>
+      </span>
+    </Link>
+  );
+}
 
 export default async function StaffHome() {
   const access = await checkStaff();
   if (!access.ok) return <AccessDenied reason={access.reason} />;
   const staff = access.staff;
+  const items = navFor(staff.role);
+  const primary = items.filter((i) => i.primary);
+  const secondary = items.filter((i) => !i.primary);
+
   return (
     <main>
-      <h1 className="text-3xl font-semibold">Hello, {staff.name}</h1>
-      <p className="mt-1 text-muted-foreground">Signed in as {ROLE_LABELS[staff.role]}.</p>
-      <div className="mt-6 flex flex-wrap gap-3">
-        {OVERVIEW_ROLES.includes(staff.role) && <Button asChild><Link href="/staff/overview">Operations overview</Link></Button>}
-        {REPORT_ROLES.includes(staff.role) && <Button asChild variant="outline"><Link href="/staff/reports">Reports</Link></Button>}
-        {ADMIN_ROLES.includes(staff.role) && <Button asChild variant="outline"><Link href="/staff/admin">Administration</Link></Button>}
-        {WAITER_ROLES.includes(staff.role) && <Button asChild><Link href="/staff/waiter">Dine-in orders</Link></Button>}
-        {KITCHEN_ROLES.includes(staff.role) && <Button asChild><Link href="/staff/kitchen">Kitchen board</Link></Button>}
-        {BAR_ROLES.includes(staff.role) && <Button asChild><Link href="/staff/bar">Bar board</Link></Button>}
-        {DELIVERY_ADMIN_ROLES.includes(staff.role) && <Button asChild><Link href="/staff/delivery">Deliveries</Link></Button>}
-        {FINANCE_ROLES.includes(staff.role) && <><Button asChild><Link href="/staff/finance">Payments</Link></Button><Button asChild variant="outline"><Link href="/staff/finance/summary">Sales summary</Link></Button></>}
-        {RIDER_ROLES.includes(staff.role) && <Button asChild><Link href="/staff/rider">My deliveries</Link></Button>}
-        {TABLE_ADMIN_ROLES.includes(staff.role) && <Button asChild variant="outline"><Link href="/staff/tables">Table QR codes</Link></Button>}
-      </div>
-      {!WAITER_ROLES.includes(staff.role) && !TABLE_ADMIN_ROLES.includes(staff.role) && !KITCHEN_ROLES.includes(staff.role) && !BAR_ROLES.includes(staff.role) && !RIDER_ROLES.includes(staff.role) && !FINANCE_ROLES.includes(staff.role) && !OVERVIEW_ROLES.includes(staff.role) && !ADMIN_ROLES.includes(staff.role) && (
-        <p className="mt-6 text-sm text-muted-foreground">Your dashboard is not available yet. It arrives in a later phase.</p>
+      <p className="text-sm font-medium uppercase tracking-wide text-accent">{ROLE_LABELS[staff.role]}</p>
+      <h1 className="mt-1 text-3xl font-semibold sm:text-4xl">Hello, {staff.name}</h1>
+      <p className="mt-2 max-w-2xl text-muted-foreground">
+        {primary.length > 0 ? "Pick up where you left off. Your work is below." : "Your dashboard is not available yet. It arrives in a later phase."}
+      </p>
+
+      {primary.length > 0 && (
+        <section aria-label="Your work" className="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          {primary.map((i) => <Tile key={i.href} item={i} big />)}
+        </section>
+      )}
+
+      {secondary.length > 0 && (
+        <section aria-labelledby="more-tools" className="mt-10">
+          <h2 id="more-tools" className="mb-3 font-sans text-sm font-semibold uppercase tracking-wide text-muted-foreground">More tools</h2>
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+            {secondary.map((i) => <Tile key={i.href} item={i} big={false} />)}
+          </div>
+        </section>
       )}
     </main>
   );

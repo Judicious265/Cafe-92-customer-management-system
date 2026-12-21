@@ -14,7 +14,7 @@ export default async function SiteLayout({ children }: LayoutProps<"/">) {
       {css && <style>{css}</style>}
       <SiteHeader name={settings.restaurantInfo.name ?? "Cafe 92"} />
       <Suspense fallback={null}><TableBanner /></Suspense>
-      <div className="flex-1">{children}</div>
+      <div className="flex-1 pb-20 sm:pb-0">{children}</div>
       <SiteFooter settings={settings} />
     </>
   );

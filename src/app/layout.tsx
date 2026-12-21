@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
 import "./globals.css";
 
@@ -20,6 +20,8 @@ export const metadata: Metadata = {
   title: { default: "Cafe 92", template: "%s | Cafe 92" },
   description: "Order food and drinks at Cafe 92, dine-in or delivered across Lilongwe.",
 };
+
+export const viewport: Viewport = { themeColor: "#8e1b2c", width: "device-width", initialScale: 1 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (

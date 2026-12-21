@@ -1,3 +1,4 @@
+import { Martini, UtensilsCrossed } from "lucide-react";
 import { AddToCart } from "@/components/cart/add-to-cart";
 import { MediaImage } from "@/components/ui/media-image";
 import { cn, formatMWK } from "@/lib/utils";
@@ -13,11 +14,11 @@ export function MenuItemCard({ item, alcoholic }: { item: MenuItem; alcoholic?: 
   return (
     <article
       className={cn(
-        "flex flex-col overflow-hidden rounded-lg border border-border bg-surface",
+        "flex flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-sm transition-shadow hover:shadow-md",
         !item.is_available && "opacity-70",
       )}
     >
-      <div className="relative aspect-[4/3] bg-muted">
+      <div className={cn("relative bg-muted", item.image_url ? "aspect-[4/3]" : "h-24 bg-gradient-to-br from-primary/15 via-accent/10 to-accent-3/20")}>
         {item.image_url ? (
           <MediaImage
             src={item.image_url}
@@ -27,7 +28,9 @@ export function MenuItemCard({ item, alcoholic }: { item: MenuItem; alcoholic?: 
             className={cn("object-cover", !item.is_available && "grayscale")}
           />
         ) : (
-          <div className="flex h-full items-center justify-center text-sm text-muted-foreground">No photo yet</div>
+          <div aria-hidden className="flex h-full items-center justify-center text-primary/40">
+            {alcoholic ? <Martini className="h-10 w-10" /> : <UtensilsCrossed className="h-10 w-10" />}
+          </div>
         )}
         <div className="absolute left-3 top-3 flex gap-2">
           {item.is_special && (

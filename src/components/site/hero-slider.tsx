@@ -46,7 +46,7 @@ export function HeroSlider({ banners }: { banners: Banner[] }) {
       onFocus={() => setPaused(true)}
       onBlur={() => setPaused(false)}
     >
-      <div className="relative h-[70vh] min-h-[420px] max-h-[640px] w-full">
+      <div className="relative h-[52vh] min-h-[320px] max-h-[560px] w-full sm:h-[62vh]">
         {banners.map((b, i) => (
           <div
             key={b.id}

@@ -26,12 +26,17 @@ export function SiteFooter({ settings }: { settings: SiteSettings }) {
 
   return (
     <footer className="mt-16 border-t border-border bg-muted">
-      <div className="mx-auto flex max-w-6xl flex-col gap-4 px-4 py-8 text-sm sm:flex-row sm:items-center sm:justify-between sm:px-6">
+      <div className="mx-auto grid max-w-6xl gap-8 px-4 py-10 text-sm sm:grid-cols-3 sm:px-6">
         <div>
-          <p className="font-display text-lg font-semibold">{name}</p>
-          <p className="text-muted-foreground">{settings.alcoholNotice}</p>
+          <p className="font-display text-xl font-semibold">{name}</p>
+          <p className="mt-2 text-muted-foreground">{settings.alcoholNotice}</p>
         </div>
-        <nav aria-label="Social media" className="flex flex-wrap gap-4">
+        <nav aria-label="Footer" className="flex flex-col gap-2">
+          <Link href="/menu" className="font-medium underline-offset-4 hover:underline">Menu</Link>
+          <Link href="/#visit" className="font-medium underline-offset-4 hover:underline">Visit us</Link>
+          <Link href="/account" className="font-medium underline-offset-4 hover:underline">My account and orders</Link>
+        </nav>
+        <nav aria-label="Social media" className="flex flex-wrap content-start gap-4">
           {socials.map((s) => (
             <a
               key={s.key}
@@ -43,12 +48,11 @@ export function SiteFooter({ settings }: { settings: SiteSettings }) {
               {SOCIAL_LABELS[s.key]}
             </a>
           ))}
-          <Link href="/menu" className="font-medium underline-offset-4 hover:underline">
-            Menu
-          </Link>
         </nav>
-        <p className="text-muted-foreground">
-          © <Year /> {name}
+      </div>
+      <div className="border-t border-border">
+        <p className="mx-auto max-w-6xl px-4 py-4 text-xs text-muted-foreground sm:px-6">
+          © <Year /> {name}. All rights reserved.
         </p>
       </div>
     </footer>

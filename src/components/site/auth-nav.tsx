@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { getCurrentCustomer } from "@/lib/auth/session";
 
-const LINK = "rounded-lg px-3 py-2 text-sm font-medium hover:bg-muted";
+const LINK = "inline-flex max-w-32 items-center truncate rounded-lg px-3 py-2 text-sm font-medium hover:bg-muted sm:max-w-none";
 
 export function SignInLink() {
   return (

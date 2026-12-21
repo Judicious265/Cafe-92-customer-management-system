@@ -5,6 +5,7 @@ import { notFound, redirect } from "next/navigation";
 import { AutoRefresh } from "@/components/common/auto-refresh";
 import { Button } from "@/components/ui/button";
 import { FeedbackForm } from "@/components/order/feedback-form";
+import { OrderProgress } from "@/components/order/order-progress";
 import { PaymentReferenceForm } from "@/components/order/payment-reference-form";
 import { StatusBadge, type OrderStatus } from "@/components/ui/status-badge";
 import { getCurrentCustomer } from "@/lib/auth/session";
@@ -81,18 +82,19 @@ async function OrderContent({ params }: { params: Promise<{ orderNumber: string 
   return (
     <div className="flex flex-col gap-6">
       {!finished && <AutoRefresh seconds={10} />}
-      <div role="status" className="rounded-lg border border-success/40 bg-success/10 p-4">
+      <div role="status" className="rounded-xl border border-success/40 bg-success/10 p-4 sm:p-5">
         <p className="font-semibold text-success">Thank you! We have received your order.</p>
         <p className="mt-1 text-sm">
           Order number <span className="font-mono font-semibold">{o.order_number}</span> · {dateFormat.format(new Date(o.created_at))}
         </p>
       </div>
 
-      <section className="rounded-lg border border-border bg-surface p-4">
+      <section className="rounded-xl border border-border bg-surface p-4 shadow-sm sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-xl font-semibold">{o.type === "delivery" ? "Delivery" : "Dine-in"}</h2>
           <StatusBadge status={o.status} />
         </div>
+        <OrderProgress type={o.type} status={o.status} />
         {o.type === "delivery" ? (
           <>
             <p className="mt-2 text-sm text-muted-foreground">{o.delivery_zones?.name}: {o.delivery_address}</p>
@@ -111,7 +113,7 @@ async function OrderContent({ params }: { params: Promise<{ orderNumber: string 
         {o.special_instructions && <p className="mt-2 text-sm italic">“{o.special_instructions}”</p>}
       </section>
 
-      <section className="rounded-lg border border-border bg-surface p-4">
+      <section className="rounded-xl border border-border bg-surface p-4 shadow-sm sm:p-5">
         <h2 className="text-xl font-semibold">Items</h2>
         <ul className="mt-3 flex flex-col gap-2 text-sm">
           {o.order_items.map((i) => (

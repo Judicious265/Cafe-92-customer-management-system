@@ -16,9 +16,9 @@ const WARN_MIN = 10;
 const LATE_MIN = 20;
 
 const COLUMNS = [
-  { key: "pending", title: "New", hint: "Waiting to be started" },
-  { key: "preparing", title: "Preparing", hint: "On the go" },
-  { key: "ready", title: "Ready", hint: "Waiting to be collected" },
+  { key: "pending", title: "New", hint: "Waiting to be started", bar: "border-t-accent-2" },
+  { key: "preparing", title: "Preparing", hint: "On the go", bar: "border-t-accent" },
+  { key: "ready", title: "Ready", hint: "Waiting to be collected", bar: "border-t-success" },
 ] as const;
 
 const timeFmt = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Blantyre" });
@@ -58,7 +58,7 @@ export async function StationBoard({ station }: { station: "kitchen" | "bar" }) 
         {COLUMNS.map((col) => {
           const list = tickets.filter((t) => t.station_state === col.key);
           return (
-            <section key={col.key} aria-labelledby={`st-${col.key}`}>
+            <section key={col.key} aria-labelledby={`st-${col.key}`} className={cn("rounded-xl border border-border border-t-4 bg-muted/40 p-3", col.bar)}>
               <h2 id={`st-${col.key}`} className="text-xl font-semibold">{col.title} <span className="text-muted-foreground">({list.length})</span></h2>
               <p className="text-xs text-muted-foreground">{col.hint}</p>
               <ul className="mt-3 flex flex-col gap-3">
@@ -67,7 +67,7 @@ export async function StationBoard({ station }: { station: "kitchen" | "bar" }) 
                   const waiting = col.key !== "ready";
                   const tone = !waiting ? "" : mins >= LATE_MIN ? "border-danger" : mins >= WARN_MIN ? "border-warning" : "";
                   return (
-                    <li key={t.order_id} data-order={t.order_number} className={cn("rounded-lg border-2 bg-surface p-4", tone || "border-border")}>
+                    <li key={t.order_id} data-order={t.order_number} className={cn("rounded-lg border-2 bg-surface p-4 shadow-sm", tone || "border-border")}>
                       <div className="flex items-start justify-between gap-2">
                         <p className="text-2xl font-semibold">{t.type === "dine_in" ? `Table ${t.table}` : "Delivery"}</p>
                         <p className={cn("text-right text-sm font-medium", waiting && mins >= LATE_MIN && "text-danger", waiting && mins >= WARN_MIN && mins < LATE_MIN && "text-warning")}>

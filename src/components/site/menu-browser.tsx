@@ -51,7 +51,7 @@ export function MenuBrowser({
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-col gap-4">
+      <div className="sticky top-[61px] z-20 -mx-4 flex flex-col gap-3 border-b border-border bg-background/95 px-4 py-3 backdrop-blur sm:top-[65px] sm:-mx-6 sm:px-6">
         <div className="relative">
           <Search aria-hidden className="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-muted-foreground" />
           <input
@@ -63,7 +63,7 @@ export function MenuBrowser({
             className="h-12 w-full rounded-lg border border-border bg-surface pl-11 pr-3 text-base focus-visible:outline-2 focus-visible:outline-ring"
           />
         </div>
-        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filter by category">
+        <div className="-mx-4 flex items-center gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0" role="group" aria-label="Filter by category">
           {[{ id: "all", name: "All" }, ...categories].map((c) => (
             <button
               key={c.id}
@@ -71,7 +71,7 @@ export function MenuBrowser({
               aria-pressed={categoryId === c.id}
               onClick={() => setCategoryId(c.id)}
               className={cn(
-                "h-10 rounded-full border px-4 text-sm font-medium transition-colors",
+                "h-10 shrink-0 rounded-full border px-4 text-sm font-medium transition-colors",
                 categoryId === c.id
                   ? "border-primary bg-primary text-primary-foreground"
                   : "border-border bg-surface hover:bg-muted",
@@ -105,8 +105,9 @@ export function MenuBrowser({
       ) : (
         grouped.map(({ category, items: list }) => (
           <section key={category.id} aria-labelledby={`cat-${category.id}`} className="flex flex-col gap-4">
-            <h2 id={`cat-${category.id}`} className="text-2xl font-semibold">
+            <h2 id={`cat-${category.id}`} className="flex items-baseline gap-3 text-2xl font-semibold">
               {category.name}
+              <span className="font-sans text-sm font-normal text-muted-foreground">{list.length} item{list.length === 1 ? "" : "s"}</span>
             </h2>
             <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
               {list.map((item) => (
