@@ -14,7 +14,7 @@ const LINKS = [
 
 export function AdminNav({ current }: { current?: string }) {
   return (
-    <nav aria-label="Administration" className="-mx-4 mb-6 flex gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0">
+    <nav aria-label="Administration" className="-mx-4 mb-6 mt-4 flex gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0">
       {LINKS.map((l) => (
         <Link key={l.href} href={l.href} aria-current={l.href === current ? "page" : undefined}
           className={`shrink-0 whitespace-nowrap rounded-lg border px-3 py-2 text-sm font-medium ${l.href === current ? "border-primary bg-primary text-primary-foreground" : "border-border bg-surface"}`}>

@@ -66,7 +66,8 @@ const json = (res, status, body, headers = {}) => {
   res.writeHead(status, { "content-type": "application/json", ...headers });
   res.end(body === undefined ? "" : JSON.stringify(body));
 };
-const readBody = (req) => new Promise((r) => { let b = ""; req.on("data", (c) => (b += c)); req.on("end", () => r(b)); });
+const readBody = (req) => new Promise((r) => { const parts = []; req.on("data", (c) => parts.push(c)); req.on("end", () => { req.raw = Buffer.concat(parts); r(req.raw.toString("utf8")); }); });
+const uploads = [];
 
 function applyFilters(rows, params) {
   const reserved = new Set(["select", "order", "limit", "offset", "columns"]);
@@ -117,6 +118,14 @@ const server = http.createServer(async (req, res) => {
   }
   if (path === "/__sms") return json(res, 200, sms);
   if (path === "/__sms/clear") { sms.length = 0; return json(res, 200, {}); }
+
+  // --- Storage stand-in: records what the app uploads ---------------------------
+  if (path.startsWith("/storage/v1/object/") && req.method === "POST") {
+    const rel = decodeURIComponent(path.replace("/storage/v1/object/", ""));
+    uploads.push({ path: rel, contentType: req.headers["content-type"], bytes: req.raw.length, b64: req.raw.toString("base64") });
+    return json(res, 200, { Key: rel, Id: id() });
+  }
+  if (path === "/__uploads") return json(res, 200, uploads);
 
   // --- test helpers ---------------------------------------------------------------
   if (path === "/__limits/clear") { limits.clear(); return json(res, 200, {}); }

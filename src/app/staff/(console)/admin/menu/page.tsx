@@ -28,7 +28,7 @@ const itemFields = (cats: Cat[], i?: Item): Field[] => [
   { name: "price", label: "Price (MWK)", type: "number", required: true, defaultValue: i?.price, step: "0.01" },
   { name: "cost_price", label: "Cost price (MWK, optional)", type: "number", defaultValue: i?.cost_price, step: "0.01", help: "Used only for profit reports. Customers never see it." },
   { name: "description", label: "Description", type: "textarea", defaultValue: i?.description, maxLength: 500 },
-  { name: "image_url", label: "Photo link (https://)", type: "url", defaultValue: i?.image_url, wide: true },
+  { name: "image_url", label: "Photo", type: "image", imageKind: "menu", defaultValue: i?.image_url, wide: true },
   { name: "prep_notes", label: "Note for the kitchen or bar (optional)", defaultValue: i?.prep_notes, maxLength: 300, wide: true },
   { name: "is_available", label: "Available to order", type: "checkbox", defaultValue: i?.is_available ?? true },
   { name: "is_special", label: "Show as a special", type: "checkbox", defaultValue: i?.is_special ?? false },

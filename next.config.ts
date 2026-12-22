@@ -24,7 +24,7 @@ const csp = [
   // Next.js writes small inline scripts and styles into each page; everything else must be our own.
   `script-src 'self' 'unsafe-inline'${isProd ? "" : " 'unsafe-eval'"}`,
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob: https:",
+  `img-src 'self' data: blob: https:${supabaseOrigin ? ` ${supabaseOrigin.http}` : ""}`,
   "font-src 'self' data:",
   `connect-src 'self'${supabaseOrigin ? ` ${supabaseOrigin.http} ${supabaseOrigin.ws}` : ""}`,
   "object-src 'none'",
@@ -56,7 +56,7 @@ const nextConfig: NextConfig = {
     ];
   },
   cacheComponents: true,
-  serverExternalPackages: ["@node-rs/argon2"],
+  serverExternalPackages: ["@node-rs/argon2", "sharp"],
   partialPrefetching: true,
   images: {
     remotePatterns: supabaseHost

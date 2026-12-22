@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
+const sharp = require("sharp");
 
 const BASE = "http://localhost:3130";
 const MOCK = "http://localhost:54398";
@@ -1048,13 +1049,58 @@ await step("banners: add one", async () => {
   await AD.page.getByText("Add a banner", { exact: true }).click();
   const f = formWith(AD.page, "Add banner");
   await f.getByLabel("Title").fill("Happy hour");
-  await f.getByLabel(/Image link/).fill("http://insecure.example/a.jpg");
+  await f.getByText("Or use a picture link instead").click();
+  await f.getByLabel("Banner picture, link").fill("http://insecure.example/a.jpg");
   await submit(AD.page, "Add banner");
   ok("non-https image is refused", (await state()).promotional_banners.length === 0);
   await f.getByLabel("Title").fill("Happy hour"); // the form clears after each submit
-  await f.getByLabel(/Image link/).fill("https://example.com/a.jpg");
+  if (!(await f.getByLabel("Banner picture, link").isVisible())) await f.getByText("Or use a picture link instead").click();
+  await f.getByLabel("Banner picture, link").fill("https://example.com/a.jpg");
   await submit(AD.page, "Add banner");
   ok("banner saved", (await state()).promotional_banners.some((b) => b.title === "Happy hour"));
+});
+
+await step("banners and menu: upload a picture from the device", async () => {
+  // a large photo like a phone camera makes: 3000x1500, opaque
+  const big = await sharp({ create: { width: 3000, height: 1500, channels: 3, background: { r: 200, g: 120, b: 40 } } }).png().toBuffer();
+  await adminTab(AD.page, "/staff/admin/banners");
+  await AD.page.getByText("Add a banner", { exact: true }).click();
+  const f = formWith(AD.page, "Add banner");
+  await f.getByLabel("Title").fill("Uploaded banner");
+  await f.locator('input[type="file"]').setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: big });
+  await AD.page.getByRole("img", { name: "Preview of the chosen picture" }).first().waitFor({ timeout: 10000 }).catch(() => {});
+  const val = await f.locator('input[type="hidden"][name="image_url"]').inputValue();
+  ok("upload returns a public storage link", /^http:\/\/localhost:54398\/storage\/v1\/object\/public\/public-media\/banners\/[0-9a-f-]+\.webp$/.test(val), val);
+  const ups = await (await fetch(`${MOCK}/__uploads`)).json();
+  const last = ups.at(-1);
+  const meta = last ? await sharp(Buffer.from(last.b64, "base64")).metadata() : {};
+  ok("stored as WebP, shrunk to at most 1920 wide", meta.format === "webp" && meta.width <= 1920 && meta.width > 1000, JSON.stringify(meta));
+  ok("stored file is much smaller than the original", last && last.bytes < big.length, `${last?.bytes} vs ${big.length}`);
+  await submit(AD.page, "Add banner");
+  ok("banner saved with the uploaded picture", (await state()).promotional_banners.some((b) => b.title === "Uploaded banner" && b.image_url === val));
+
+  // not a picture, even if named .png
+  await f.getByLabel("Title").fill("Fake");
+  await f.locator('input[type="file"]').setInputFiles({ name: "fake.png", mimeType: "image/png", buffer: Buffer.from("<svg onload=alert(1)>") });
+  await AD.page.getByRole("alert").filter({ hasText: /picture/i }).first().waitFor({ timeout: 8000 }).catch(() => {});
+  ok("a file that is not a picture is refused with a plain message", await AD.page.getByRole("alert").filter({ hasText: /picture|JPEG/i }).first().isVisible());
+  ok("nothing extra was stored", (await (await fetch(`${MOCK}/__uploads`)).json()).length === ups.length);
+
+  // the route itself: who may call it
+  const png = await sharp({ create: { width: 50, height: 50, channels: 3, background: "#fff" } }).png().toBuffer();
+  const post = (ctx, headers) => ctx.request.post(`${BASE}/staff/upload`, { headers, maxRedirects: 0, multipart: { kind: "menu", file: { name: "a.png", mimeType: "image/png", buffer: png } } });
+  const adminOk = await post(AD.page.context(), { origin: BASE });
+  ok("admin can upload", adminOk.status() === 200);
+  const wrongOrigin = await post(AD.page.context(), { origin: "http://evil.example" });
+  ok("another website cannot upload with an admin's cookies", wrongOrigin.status() === 403);
+  const w2 = await newCtx("10.70.0.9");
+  await staffSignIn(w2.page, "waiter@cafe92.test", "Waiter-Pass-2026");
+  ok("a waiter cannot upload", (await post(w2.page.context(), { origin: BASE })).status() === 403);
+  const anonCtx = await newCtx("10.70.0.10");
+  const anonStatus = (await post(anonCtx.page.context(), { origin: BASE })).status();
+  ok("a signed-out visitor cannot upload", [301, 302, 307, 308, 401].includes(anonStatus), String(anonStatus));
+  ok("the refused uploads stored nothing", (await (await fetch(`${MOCK}/__uploads`)).json()).length === ups.length + 1);
+  await w2.ctx.close(); await anonCtx.ctx.close();
 });
 
 await step("staff accounts: create, change role, protections", async () => {

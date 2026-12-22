@@ -14,7 +14,7 @@ type Banner = { id: string; title: string | null; description: string | null; im
 
 const fields = (b?: Banner): Field[] => [
   { name: "title", label: "Title", defaultValue: b?.title, maxLength: 100 },
-  { name: "image_url", label: "Image link (https://)", type: "url", required: true, defaultValue: b?.image_url },
+  { name: "image_url", label: "Banner picture", type: "image", imageKind: "banner", required: true, defaultValue: b?.image_url },
   { name: "description", label: "Text", type: "textarea", defaultValue: b?.description, maxLength: 300 },
   { name: "cta_label", label: "Button text", defaultValue: b?.cta_label, maxLength: 40 },
   { name: "cta_url", label: "Button link", defaultValue: b?.cta_url, help: "https://… or a page on this site such as /menu" },
@@ -32,7 +32,7 @@ export default async function BannersPage() {
     <main>
       <h1 className="text-3xl font-semibold">Homepage banners</h1>
       <AdminNav current="/staff/admin/banners" />
-      <p className="text-sm text-muted-foreground">Banners use a picture that is already online (https link). Uploading pictures from here comes later.</p>
+      <p className="text-sm text-muted-foreground">Choose a picture from your phone gallery or computer. It is resized automatically and fits both phone and desktop screens.</p>
       <details className="mt-4 rounded-lg border border-border bg-surface p-4">
         <summary className="cursor-pointer font-medium">Add a banner</summary>
         <div className="mt-3"><AdminForm action={saveBannerAction} fields={fields()} submitLabel="Add banner" idPrefix="newbanner" /></div>

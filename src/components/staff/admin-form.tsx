@@ -1,6 +1,7 @@
 "use client";
 
 import { useActionState } from "react";
+import { ImageUploadField } from "@/components/staff/image-upload-field";
 import { Button } from "@/components/ui/button";
 import type { AdminFormState, Field } from "@/lib/staff/admin-types";
 
@@ -25,6 +26,9 @@ export function AdminForm({
       {fields.map((f) => {
         const id = `${idPrefix}-${f.name}`;
         const wide = f.wide || f.type === "textarea";
+        if (f.type === "image") {
+          return <ImageUploadField key={f.name} name={f.name} label={f.label} kind={f.imageKind ?? "menu"} defaultValue={f.defaultValue == null ? "" : String(f.defaultValue)} help={f.help} />;
+        }
         if (f.type === "checkbox") {
           return (
             <div key={f.name} className={`flex items-center gap-2 ${wide ? "sm:col-span-2" : ""}`}>

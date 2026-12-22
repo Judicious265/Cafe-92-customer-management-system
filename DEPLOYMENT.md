@@ -72,3 +72,12 @@ It checks the security headers, that staff and customer pages need a sign-in, th
 - Discounts and promotions are stored but not applied to orders.
 - No automatic emails or scheduled reports. CSV exports are manual.
 - The automated tests use stand-ins for Supabase and Africa's Talking; the live smoke test above is how you confirm the real ones.
+
+## Picture uploads (menu photos and banners)
+
+Administration > Menu and Homepage banners let an admin choose a picture from the phone gallery or computer.
+The browser shrinks it first; the server checks it is a real JPEG, PNG or WebP, fixes its rotation, removes
+hidden metadata such as GPS location, converts it to WebP and stores it in the public `public-media` bucket
+(created by migration 004). Nothing extra to set up: the same `SUPABASE_SERVICE_ROLE_KEY` is used on the server.
+Pictures are limited to 4 MB before shrinking (Vercel's request limit is 4.5 MB). A link to a picture elsewhere
+still works under "Or use a picture link instead".

@@ -22,6 +22,9 @@ function money(fd: FormData, k: string): number | null {
   return Number.isFinite(n) ? n : NaN;
 }
 const isHttps = (u: string) => { try { return new URL(u).protocol === "https:"; } catch { return false; } };
+/** A picture link is accepted if it is https, or if it is one this app uploaded to its own storage. */
+const OWN_STORAGE = `${process.env.NEXT_PUBLIC_SUPABASE_URL ?? "https://invalid.invalid"}/storage/v1/object/public/public-media/`;
+const isPictureLink = (u: string) => isHttps(u) || u.startsWith(OWN_STORAGE);
 
 /** Every admin action starts here: the role comes from the database, never from the form. */
 async function guard(roles: StaffRole[]) {
@@ -68,7 +71,7 @@ export async function saveItemAction(_p: AdminFormState, fd: FormData): Promise<
   if (name.length < 2 || name.length > 100) return { error: "Enter the item name (2 to 100 characters)." };
   if (price === null || Number.isNaN(price) || price < 0 || price > 10_000_000) return { error: "Enter a valid price in MWK." };
   if (cost !== null && (Number.isNaN(cost) || cost < 0 || cost > 10_000_000)) return { error: "Enter a valid cost price, or leave it empty." };
-  if (image && (!isHttps(image) || image.length > 500)) return { error: "The photo link must start with https://." };
+  if (image && (!isPictureLink(image) || image.length > 500)) return { error: "Choose a photo, or use a link that starts with https://." };
   if (text(fd, "description").length > 500 || text(fd, "prep_notes").length > 300) return { error: "The description or preparation note is too long." };
   const row = {
     category_id: category, name, description: text(fd, "description") || null, price, cost_price: cost,
@@ -195,7 +198,7 @@ export async function saveBannerAction(_p: AdminFormState, fd: FormData): Promis
   const g = await guard(["admin"]); if ("error" in g) return { error: g.error };
   const id = text(fd, "id"); const image = text(fd, "image_url"); const cta = text(fd, "cta_url");
   const sort = Number(text(fd, "sort_order") || "0");
-  if (!isHttps(image) || image.length > 500) return { error: "The image link must start with https://." };
+  if (!isPictureLink(image) || image.length > 500) return { error: "Choose a banner picture before saving." };
   if (cta && !(isHttps(cta) || /^\/[A-Za-z0-9/_-]*$/.test(cta))) return { error: "The button link must start with https:// or be a page on this site such as /menu." };
   if (!Number.isInteger(sort) || sort < -1000 || sort > 1000) return { error: "Sort order must be a whole number." };
   if (text(fd, "title").length > 100 || text(fd, "description").length > 300 || text(fd, "cta_label").length > 40) return { error: "The title, description or button text is too long." };
