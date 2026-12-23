@@ -7,6 +7,8 @@ import { MediaImage } from "@/components/ui/media-image";
 import type { Banner } from "@/lib/data/types";
 
 const INTERVAL_MS = 6000;
+// Used when a banner has no focal point yet: slightly above centre, where signs and subjects usually sit.
+const DEFAULT_FOCUS = { x: 50, y: 40 };
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 
 function subscribeReducedMotion(onChange: () => void) {
@@ -46,7 +48,9 @@ export function HeroSlider({ banners }: { banners: Banner[] }) {
       onFocus={() => setPaused(true)}
       onBlur={() => setPaused(false)}
     >
-      <div className="relative h-[46vh] min-h-[300px] max-h-[560px] w-full sm:h-[62vh]">
+      {/* Height follows the screen width so photos are not squeezed into a thin strip: roughly 4:3 on phones,
+          3:2 on tablets, and a tall cinematic frame on desktop, never taller than the visible window. */}
+      <div className="relative h-[clamp(320px,88vw,480px)] max-h-[82svh] w-full md:h-[clamp(420px,58vw,600px)] lg:h-[clamp(500px,44vw,700px)]">
         {banners.map((b, i) => (
           <div
             key={b.id}
@@ -61,20 +65,25 @@ export function HeroSlider({ banners }: { banners: Banner[] }) {
               alt={b.title ?? ""}
               fill
               sizes="100vw"
+              quality={80}
               priority={i === 0}
               className="object-cover"
+              style={{ objectPosition: `${b.focal_x ?? DEFAULT_FOCUS.x}% ${b.focal_y ?? DEFAULT_FOCUS.y}%` }}
             />
-            <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/30 to-transparent" />
-            <div className="absolute inset-x-0 bottom-0 mx-auto max-w-6xl px-4 pb-16 sm:px-6">
+            {/* Readability: a dark base under the text, a soft side shade on wide screens, and a faint top fade into the header. */}
+            <div aria-hidden className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 via-45% to-transparent" />
+            <div aria-hidden className="pointer-events-none absolute inset-0 hidden bg-gradient-to-r from-black/55 via-black/15 via-50% to-transparent md:block" />
+            <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-20 bg-gradient-to-b from-black/35 to-transparent" />
+            <div className="absolute inset-x-0 bottom-0 mx-auto max-w-6xl px-4 pb-14 sm:px-6 sm:pb-16">
               {b.title && (
-                <h2 className="max-w-2xl text-4xl font-semibold text-white sm:text-5xl">{b.title}</h2>
+                <h2 className="max-w-2xl text-balance text-3xl font-semibold leading-tight text-white [text-shadow:0_2px_12px_rgb(0_0_0/0.55)] sm:text-5xl">{b.title}</h2>
               )}
-              {b.description && <p className="mt-3 max-w-xl text-lg text-white/90">{b.description}</p>}
+              {b.description && <p className="mt-3 max-w-xl text-base text-white/90 [text-shadow:0_1px_8px_rgb(0_0_0/0.6)] sm:text-lg">{b.description}</p>}
               {b.cta_label && b.cta_url && (
                 <Link
                   href={b.cta_url}
                   tabIndex={i === index ? 0 : -1}
-                  className="mt-6 inline-flex h-12 items-center rounded-lg bg-accent px-6 font-medium text-white hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+                  className="mt-5 inline-flex h-12 items-center rounded-lg bg-accent px-6 font-medium text-white shadow-lg hover:opacity-90 sm:mt-6 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
                 >
                   {b.cta_label}
                 </Link>

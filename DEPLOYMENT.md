@@ -81,3 +81,10 @@ hidden metadata such as GPS location, converts it to WebP and stores it in the p
 (created by migration 004). Nothing extra to set up: the same `SUPABASE_SERVICE_ROLE_KEY` is used on the server.
 Pictures are limited to 4 MB before shrinking (Vercel's request limit is 4.5 MB). A link to a picture elsewhere
 still works under "Or use a picture link instead".
+
+## Homepage banner focus (migration 015)
+
+Run `supabase/migrations/015_banner_focal_point.sql` in the Supabase SQL Editor (after 014). It adds an optional
+focus point to each banner. In Administration > Homepage banners, open a banner, tap the part of the picture that must
+always stay visible (for example the Cafe 92 sign), and check the "Wide screen" and "Phone" previews before saving.
+Until the migration is run the site keeps working; banners just use the automatic focus.

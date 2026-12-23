@@ -202,11 +202,27 @@ export async function saveBannerAction(_p: AdminFormState, fd: FormData): Promis
   if (cta && !(isHttps(cta) || /^\/[A-Za-z0-9/_-]*$/.test(cta))) return { error: "The button link must start with https:// or be a page on this site such as /menu." };
   if (!Number.isInteger(sort) || sort < -1000 || sort > 1000) return { error: "Sort order must be a whole number." };
   if (text(fd, "title").length > 100 || text(fd, "description").length > 300 || text(fd, "cta_label").length > 40) return { error: "The title, description or button text is too long." };
+  const focal = (k: string): number | null | "bad" => {
+    const v = text(fd, k);
+    if (v === "") return null;
+    const n = Number(v);
+    return Number.isInteger(n) && n >= 0 && n <= 100 ? n : "bad";
+  };
+  const fx = focal("focal_x"); const fy = focal("focal_y");
+  if (fx === "bad" || fy === "bad") return { error: "The picture focus must be between 0 and 100." };
   const row = { title: text(fd, "title") || null, description: text(fd, "description") || null, image_url: image,
-    cta_label: text(fd, "cta_label") || null, cta_url: cta || null, sort_order: sort, is_active: flag(fd, "is_active") };
+    cta_label: text(fd, "cta_label") || null, cta_url: cta || null, sort_order: sort, is_active: flag(fd, "is_active"),
+    focal_x: fx, focal_y: fy };
   const sb = await createClient();
-  const { error } = id ? (UUID.test(id) ? await sb.from("promotional_banners").update(row).eq("id", id) : { error: { message: "C92: Invalid request." } })
-                       : await sb.from("promotional_banners").insert(row);
+  const save = (r: Record<string, unknown>) => id
+    ? (UUID.test(id) ? sb.from("promotional_banners").update(r).eq("id", id) : Promise.resolve({ error: { message: "C92: Invalid request." } }))
+    : sb.from("promotional_banners").insert(r);
+  let { error } = await save(row);
+  if (error && /focal_/.test(error.message ?? "")) {
+    // Migration 015 has not been run yet: save everything except the picture focus.
+    const { focal_x: _x, focal_y: _y, ...withoutFocal } = row; void _x; void _y;
+    ({ error } = await save(withoutFocal));
+  }
   return error ? fail(error, "saveBanner") : done(["/staff/admin/banners", "/"]);
 }
 

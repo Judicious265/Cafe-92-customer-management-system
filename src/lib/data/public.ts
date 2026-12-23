@@ -80,10 +80,14 @@ export async function getBanners(): Promise<Banner[]> {
   const db = publicClient();
   if (!db) return [];
   // RLS already restricts to active banners inside their schedule window.
-  const { data, error } = await db
-    .from("promotional_banners")
-    .select("id, title, description, image_url, cta_label, cta_url, sort_order")
-    .order("sort_order", { ascending: true });
+  const base = "id, title, description, image_url, cta_label, cta_url, sort_order";
+  let { data, error } = await db.from("promotional_banners").select(`${base}, focal_x, focal_y`).order("sort_order", { ascending: true });
+  if (error) {
+    // Migration 015 (focal point) has not been run yet: keep showing banners without it rather than none.
+    const retry = await db.from("promotional_banners").select(base).order("sort_order", { ascending: true });
+    data = retry.data?.map((b) => ({ ...b, focal_x: null, focal_y: null })) ?? null;
+    error = retry.error;
+  }
   if (error || !data) return [];
   return data.map((b) => ({ ...b, cta_url: safeHref(b.cta_url) }));
 }

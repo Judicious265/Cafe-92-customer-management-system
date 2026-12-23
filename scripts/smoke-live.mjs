@@ -59,7 +59,7 @@ if (!siteOnly) {
   console.log(`\nSupabase: ${new URL(sbUrl).host} (public key only)`);
   try { const claim = JSON.parse(Buffer.from(anon.split(".")[1], "base64url").toString()); check("the key you supplied is the public (anon) key", claim.role === "anon", `its role is "${claim.role}". Never put the service-role key in NEXT_PUBLIC_ settings.`); } catch { check("the key you supplied is a readable key", false); }
   const pub = await sb("/rest/v1/menu_items_public?select=id&limit=1");
-  check("the public menu can be read", pub.status === 200, `status ${pub.status}. Did you run all migrations (001 to 014)?`);
+  check("the public menu can be read", pub.status === 200, `status ${pub.status}. Did you run all migrations (001 to 015)?`);
   for (const t of ["orders", "order_items", "payments", "customers", "customer_sessions", "phone_otps", "employees", "notifications", "expenses", "audit_logs", "customer_feedback", "menu_items"]) {
     const r = await sb(`/rest/v1/${t}?select=*&limit=1`);
     const body = r.status === 200 ? await r.json() : [];

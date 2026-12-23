@@ -1103,6 +1103,63 @@ await step("banners and menu: upload a picture from the device", async () => {
   await w2.ctx.close(); await anonCtx.ctx.close();
 });
 
+await step("homepage: cards link to real pages; hero keeps the focal point", async () => {
+  // set a focal point on a banner through the admin picker (sliders are the accessible control)
+  await adminTab(AD.page, "/staff/admin/banners");
+  await AD.page.getByText("Add a banner", { exact: true }).click();
+  const f = formWith(AD.page, "Add banner");
+  await f.getByLabel("Title").fill("Focus test");
+  await f.getByText("Or use a picture link instead").click();
+  await f.getByLabel("Banner picture, link").fill("http://insecure.example/sign.jpg");
+  ok("focus picker is not offered for an insecure link", (await f.locator("[data-focal]").count()) === 0);
+  await f.locator('input[type="file"]').setInputFiles({ name: "p.png", mimeType: "image/png", buffer: await sharp({ create: { width: 1600, height: 1200, channels: 3, background: "#823" } }).png().toBuffer() });
+  await f.locator("[data-focal]").waitFor({ timeout: 10000 });
+  await f.getByLabel(/Left to right/).fill("72");
+  await f.getByLabel(/Top to bottom/).fill("66");
+  await submit(AD.page, "Add banner");
+  const saved = (await state()).promotional_banners.find((b) => b.title === "Focus test");
+  ok("focal point saved with the banner", saved && String(saved.focal_x) === "72" && String(saved.focal_y) === "66", JSON.stringify(saved));
+
+  const v = await newCtx("10.70.0.30");
+  await v.page.goto(BASE);
+  await v.page.getByRole("heading", { name: "Order your way" }).waitFor();
+  const cards = await v.page.locator("#how ol a").evaluateAll((as) => as.map((a) => [a.textContent.replace(/\s+/g, " ").trim(), a.getAttribute("href")]));
+  ok("three cards are links", cards.length === 3, JSON.stringify(cards));
+  ok("cards go to dine-in, delivery and account", cards[0][1] === "/dine-in" && cards[1][1] === "/delivery" && cards[2][1] === "/account");
+  // the hero uses object-position, and every slide image is positioned
+  const positions = await v.page.locator('section[aria-roledescription="carousel"] img').evaluateAll((is) => is.map((i) => getComputedStyle(i).objectPosition));
+  ok("hero images are positioned with object-position", positions.length > 0 && positions.every((p) => /%/.test(p)), JSON.stringify(positions));
+  ok("a banner's saved focal point is used", positions.includes("72% 66%"), JSON.stringify(positions));
+
+  await v.page.locator("#how ol a").nth(2).click();
+  await v.page.waitForURL(/\/login/, { timeout: 8000 }).catch(() => {});
+  ok("'Follow your order' goes to sign-in, then the account", v.page.url().includes("/login") && v.page.url().includes("next=%2Faccount"), v.page.url());
+  await v.page.goto(BASE);
+  await v.page.locator("#how ol a").nth(1).click();
+  await v.page.waitForURL(/\/delivery/, { timeout: 8000 }).catch(() => {});
+  ok("delivery page lists the area and its fee", (await visible(v.page, "Area 47")) && (await visible(v.page, "2,000")));
+  ok("delivery page offers to start an order", await v.page.getByRole("link", { name: /Start a delivery order/ }).isVisible());
+  await v.page.goto(BASE);
+  await v.page.locator("#how ol a").nth(0).click();
+  await v.page.waitForURL(/\/dine-in/, { timeout: 8000 }).catch(() => {});
+  ok("dine-in page explains scanning when no table is known", await visible(v.page, "We don’t know your table yet"));
+
+  // with a scanned table
+  await v.page.goto(`${BASE}/t/tabletoken7`);
+  await v.page.goto(`${BASE}/dine-in`);
+  ok("dine-in page shows the identified table", await visible(v.page, "You are at table T7"));
+  await v.page.getByRole("link", { name: /Start ordering/ }).click();
+  await v.page.waitForURL(/\/menu/, { timeout: 8000 }).catch(() => {});
+  ok("start ordering opens the menu for that table", v.page.url().endsWith("/menu") && (await visible(v.page, "Ordering for table T7")));
+  await v.page.goto(`${BASE}/delivery`);
+  ok("delivery page tells a seated guest how to switch", await visible(v.page, "To order for delivery instead, leave the table first"));
+  await v.page.getByRole("link", { name: /Order for delivery instead/ }).click();
+  await v.page.waitForURL(/\/menu/, { timeout: 8000 }).catch(() => {});
+  await v.page.goto(`${BASE}/dine-in`);
+  ok("leaving the table returns to the 'unknown table' state", await visible(v.page, "We don’t know your table yet"));
+  await v.ctx.close();
+});
+
 await step("staff accounts: create, change role, protections", async () => {
   await adminTab(AD.page, "/staff/admin/staff");
   await AD.page.getByText("Create an account", { exact: true }).click();

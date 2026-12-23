@@ -10,11 +10,11 @@ import { createClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = { title: "Homepage banners" };
 
-type Banner = { id: string; title: string | null; description: string | null; image_url: string; cta_label: string | null; cta_url: string | null; sort_order: number; is_active: boolean };
+type Banner = { id: string; title: string | null; description: string | null; image_url: string; cta_label: string | null; cta_url: string | null; sort_order: number; is_active: boolean; focal_x?: number | null; focal_y?: number | null };
 
 const fields = (b?: Banner): Field[] => [
   { name: "title", label: "Title", defaultValue: b?.title, maxLength: 100 },
-  { name: "image_url", label: "Banner picture", type: "image", imageKind: "banner", required: true, defaultValue: b?.image_url },
+  { name: "image_url", label: "Banner picture", type: "image", imageKind: "banner", required: true, defaultValue: b?.image_url, focal: { x: b?.focal_x ?? null, y: b?.focal_y ?? null } },
   { name: "description", label: "Text", type: "textarea", defaultValue: b?.description, maxLength: 300 },
   { name: "cta_label", label: "Button text", defaultValue: b?.cta_label, maxLength: 40 },
   { name: "cta_url", label: "Button link", defaultValue: b?.cta_url, help: "https://… or a page on this site such as /menu" },

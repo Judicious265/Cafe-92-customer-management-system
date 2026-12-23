@@ -56,7 +56,7 @@ export default async function StaffHome() {
 
       {secondary.length > 0 && (
         <section aria-labelledby="more-tools" className="mt-10">
-          <h2 id="more-tools" className="mb-3 font-sans text-sm font-semibold uppercase tracking-wide text-muted-foreground">More tools</h2>
+          <h2 id="more-tools" className="mb-3 font-sans! text-sm font-semibold uppercase tracking-wide text-muted-foreground">More tools</h2>
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
             {secondary.map((i) => <Tile key={i.href} item={i} big={false} />)}
           </div>

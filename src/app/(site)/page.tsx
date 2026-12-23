@@ -1,7 +1,7 @@
 import { Suspense } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { Bike, Clock, MapPin, Phone, QrCode, Quote, Star, UtensilsCrossed } from "lucide-react";
+import { ArrowRight, Bike, Clock, MapPin, Phone, QrCode, Quote, Star, UtensilsCrossed } from "lucide-react";
 import { FeaturedFallback, FeaturedSection } from "@/components/site/featured-section";
 import { HeroSlider } from "@/components/site/hero-slider";
 import {
@@ -60,16 +60,25 @@ export default async function Home() {
         </div>
         <ol className="grid gap-4 md:grid-cols-3">
           {[
-            { Icon: QrCode, title: "At the restaurant", text: "Scan the QR code on your table, choose your food and drinks, and a waiter brings them to you." },
-            { Icon: Bike, title: "Delivered in Lilongwe", text: "Pick your area, add your address and we bring it to your door. Pay by cash, Airtel Money, TNM Mpamba or bank transfer." },
-            { Icon: UtensilsCrossed, title: "Follow your order", text: "Sign in with a nickname and phone number and watch your order move from the kitchen to your table or door." },
-          ].map(({ Icon, title, text }, i) => (
-            <li key={title} className="flex gap-4 rounded-xl border border-border bg-surface p-5 shadow-sm">
-              <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground"><Icon aria-hidden className="h-6 w-6" /></span>
-              <div>
-                <h3 className="font-sans text-lg font-semibold"><span className="mr-2 text-accent">{i + 1}.</span>{title}</h3>
-                <p className="mt-1 text-sm text-muted-foreground">{text}</p>
-              </div>
+            { Icon: QrCode, href: "/dine-in", title: "At the restaurant", cta: "Find your table", text: "Scan the QR code on your table, choose your food and drinks, and a waiter brings them to you." },
+            { Icon: Bike, href: "/delivery", title: "Delivered in Lilongwe", cta: "See delivery areas", text: "Pick your area, add your address and we bring it to your door. Pay by cash, Airtel Money, TNM Mpamba or bank transfer." },
+            { Icon: UtensilsCrossed, href: "/account", title: "Follow your order", cta: "Track my order", text: "Sign in with a nickname and phone number and watch your order move from the kitchen to your table or door." },
+          ].map(({ Icon, href, title, cta, text }, i) => (
+            <li key={title}>
+              <Link
+                href={href}
+                className="group flex h-full flex-row gap-4 rounded-xl border border-border bg-surface p-5 md:flex-col lg:flex-row shadow-sm transition duration-200 hover:-translate-y-1 hover:border-primary/60 hover:shadow-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring motion-reduce:transition-none motion-reduce:hover:translate-y-0"
+              >
+                <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground transition-transform duration-200 group-hover:scale-105 motion-reduce:transition-none"><Icon aria-hidden className="h-6 w-6" /></span>
+                <span className="flex flex-1 flex-col">
+                  <span className="font-sans text-lg font-semibold"><span className="mr-2 text-accent">{i + 1}.</span>{title}</span>
+                  <span className="mt-1 text-sm text-muted-foreground">{text}</span>
+                  <span className="mt-auto inline-flex items-center gap-1.5 pt-4 text-sm font-semibold text-foreground underline decoration-accent decoration-2 underline-offset-4">
+                    {cta}
+                    <ArrowRight aria-hidden className="h-4 w-4 text-accent transition-transform duration-200 group-hover:translate-x-1 motion-reduce:transition-none" />
+                  </span>
+                </span>
+              </Link>
             </li>
           ))}
         </ol>

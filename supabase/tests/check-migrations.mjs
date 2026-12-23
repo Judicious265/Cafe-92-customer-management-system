@@ -1364,5 +1364,20 @@ await test("seed.sql runs, is repeatable, and the sample menu is orderable", asy
   const r = (await db.query(`select place_order($1::jsonb) r`, [JSON.stringify({ customer_id: c.id, idempotency_key: "seed-order-test-1", type: "delivery", payment_method: "cash", delivery_zone_id: z.id, delivery_address: "Area 3 test road", delivery_phone: "+265991000001", items: [{ menu_item_id: item.id, quantity: 1 }] })])).rows[0].r;
   assert(Number(r.total) === 11500, "unexpected total " + r.total);
 });
+// --- Phase 15: banner focal point ---------------------------------------------------------------
+console.log("Phase 15: banner focal point");
+await test("a banner can carry a focal point; out-of-range values are refused; it is readable by visitors", async () => {
+  const ins = (x, y) => db.query(`insert into promotional_banners (image_url, focal_x, focal_y) values ('https://example.com/a.jpg', $1, $2) returning id`, [x, y]);
+  await ins(null, null); await ins(0, 100); await ins(72, 66);
+  for (const [x, y] of [[101, 50], [50, -1]]) {
+    let refused = false;
+    await db.query("begin");
+    try { await ins(x, y); } catch { refused = true; }
+    await db.query("rollback");
+    assert(refused, `focal ${x},${y} was accepted`);
+  }
+  const r = (await db.query(`select has_column_privilege('anon','promotional_banners','focal_x','select') x, has_column_privilege('anon','promotional_banners','focal_y','select') y, has_column_privilege('authenticated','promotional_banners','focal_x','update') u`)).rows[0];
+  assert(r.x && r.y && r.u, "focal columns not readable by visitors or editable by staff: " + JSON.stringify(r));
+});
 console.log(`\n${passes} passed, ${failures} failed`);
 process.exit(failures ? 1 : 0);

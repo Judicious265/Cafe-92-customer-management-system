@@ -27,7 +27,7 @@ export function AdminForm({
         const id = `${idPrefix}-${f.name}`;
         const wide = f.wide || f.type === "textarea";
         if (f.type === "image") {
-          return <ImageUploadField key={f.name} name={f.name} label={f.label} kind={f.imageKind ?? "menu"} defaultValue={f.defaultValue == null ? "" : String(f.defaultValue)} help={f.help} />;
+          return <ImageUploadField key={f.name} name={f.name} label={f.label} kind={f.imageKind ?? "menu"} defaultValue={f.defaultValue == null ? "" : String(f.defaultValue)} help={f.help} focal={f.focal} />;
         }
         if (f.type === "checkbox") {
           return (

@@ -6,6 +6,9 @@ export type Banner = {
   cta_label: string | null;
   cta_url: string | null;
   sort_order: number;
+  /** Part of the picture that must stay visible when it is cropped (percent from left / top). null = automatic. */
+  focal_x: number | null;
+  focal_y: number | null;
 };
 
 export type MenuCategory = {
