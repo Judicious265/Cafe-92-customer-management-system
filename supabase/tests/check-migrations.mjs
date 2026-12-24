@@ -546,12 +546,15 @@ await test("stations work independently; the order is ready only when all statio
   assert((await st()) === "preparing", "order should be preparing once cooking starts");
   await asStaff(kit, () => setSt(o.order_id, "kitchen", "ready"));
   assert((await st()) === "preparing", "order ready before the bar finished");
+  // 016: the waiter hears about the food as soon as the kitchen is done, not only when the drinks are too
+  const part = (await db.query(`select payload, target_employee_id, target_role_id from notifications where order_id = $1 and kind = 'ready_for_serving'`, [o.order_id])).rows;
+  assert(part.length === 1 && part[0].payload.partial === true && part[0].payload.station === "kitchen" && part[0].payload.waiting_for === "bar", "waiter not told the kitchen is done: " + JSON.stringify(part));
   assert((await tickets(kit)).find((t) => t.order_id === o.order_id).station_state === "ready", "kitchen ticket should show ready");
   assert((await tickets(bar)).find((t) => t.order_id === o.order_id).other_station_state === "ready", "bar should see the kitchen is done");
   await asStaff(bar, () => setSt(o.order_id, "bar", "ready")); // drinks can go straight to ready
   assert((await st()) === "ready", "order should be ready when both stations are");
   const w = await db.query(`select kind, target_role_id from notifications where order_id = $1 and kind = 'ready_for_serving'`, [o.order_id]);
-  assert(w.rows.length === 1, "waiters not told the order is ready");
+  assert(w.rows.length === 2, "waiters not told the order is ready (partial + complete): " + w.rows.length);
   await asStaff(w1, () => adv(o.order_id, "served"));
   const items = (await db.query(`select distinct status from order_items where order_id = $1`, [o.order_id])).rows.map((r) => r.status);
   assert(items.join() === "served", "items not marked served: " + items);
@@ -585,10 +588,12 @@ await test("steps repeat safely: no double start, no double ready, no changes af
   const o = await mixed();
   await asStaff(kit, async () => {
     await setSt(o.order_id, "kitchen", "preparing");
-    await expectError(setSt(o.order_id, "kitchen", "preparing"), /Already being prepared/, "double start");
+    await setSt(o.order_id, "kitchen", "preparing");   // 016: a repeat from a second device is a harmless no-op
     await setSt(o.order_id, "kitchen", "ready");
-    await expectError(setSt(o.order_id, "kitchen", "ready"), /Already marked ready/, "double ready");
+    await setSt(o.order_id, "kitchen", "ready");
   });
+  const n = (await db.query(`select count(*)::int c from notifications where order_id = $1 and kind = 'ready_for_serving'`, [o.order_id])).rows[0].c;
+  assert(n === 1, "a repeated ready must not notify twice: " + n);
   await asStaff(mgr, () => adv(o.order_id, "cancelled", "Test cancel"));
   await asStaff(bar, () => expectError(setSt(o.order_id, "bar", "ready"), /can no longer be changed/, "after cancel"));
   const items = (await db.query(`select distinct status from order_items where order_id = $1`, [o.order_id])).rows.map((r) => r.status);
@@ -1326,7 +1331,7 @@ await test("signed-in staff cannot write to orders, payments, accounts, roles or
 await test("every function the API roles can run is on an approved list; the server-only ones are not", async () => {
   const ext = /^(pgp_|armor$|dearmor$|crypt$|decrypt|encrypt|digest$|hmac$|gen_salt$|gen_random|fips_mode$)/;
   const exec = async (role) => (await cat(`select distinct p.proname n from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.prokind = 'f' and p.prorettype <> 'trigger'::regtype and has_function_privilege('${role}', p.oid, 'execute') order by 1`)).map((r) => r.n).filter((n) => !ext.test(n));
-  const STAFF_FUNCTIONS = ["ack_notifications", "admin_audit", "admin_list_customers", "admin_list_employees", "admin_set_employee", "admin_unlock_customer", "advance_order", "analytics_report", "approve_expense", "assign_delivery", "close_table_session", "confirm_payment", "current_role_code", "delivery_board", "finance_board", "finance_summary", "handle_feedback", "has_permission", "my_notifications", "ops_overview", "reassign_order", "record_expense", "refund_payment", "reject_payment", "rider_jobs", "rider_update", "set_item_availability", "set_station_state", "station_tickets"];
+  const STAFF_FUNCTIONS = ["ack_notifications", "admin_audit", "admin_list_customers", "admin_list_employees", "admin_set_employee", "admin_unlock_customer", "advance_order", "analytics_report", "approve_expense", "assign_delivery", "close_table_session", "confirm_payment", "current_role_code", "delivery_board", "finance_board", "finance_summary", "handle_feedback", "has_permission", "my_notifications", "ops_overview", "reassign_order", "record_expense", "refund_payment", "reject_payment", "rider_jobs", "rider_update", "set_item_availability", "set_station_state", "stage_summary", "station_tickets"];
   const auth = await exec("authenticated");
   assert(JSON.stringify(auth) === JSON.stringify([...STAFF_FUNCTIONS].sort()), "authenticated can run: " + auth.filter((n) => !STAFF_FUNCTIONS.includes(n)).join(", ") + " | missing: " + STAFF_FUNCTIONS.filter((n) => !auth.includes(n)).join(", "));
   const anon = await exec("anon");
@@ -1378,6 +1383,49 @@ await test("a banner can carry a focal point; out-of-range values are refused; i
   }
   const r = (await db.query(`select has_column_privilege('anon','promotional_banners','focal_x','select') x, has_column_privilege('anon','promotional_banners','focal_y','select') y, has_column_privilege('authenticated','promotional_banners','focal_x','update') u`)).rows[0];
   assert(r.x && r.y && r.u, "focal columns not readable by visitors or editable by staff: " + JSON.stringify(r));
+});
+
+// ---- Phase 16: order flow reliability ------------------------------------------------------------------------
+await test("Phase 16: when the order's waiter is inactive, every waiter is told it is ready", async () => {
+  const o = await mixed();
+  await db.query(`update orders set assigned_waiter_id = $1 where id = $2`, [w2, o.order_id]);
+  await db.query(`update employees set is_active = false where id = $1`, [w2]);
+  await asStaff(kit, () => setSt(o.order_id, "kitchen", "ready"));
+  const n = (await db.query(`select target_employee_id, r.code from notifications n left join roles r on r.id = n.target_role_id where n.order_id = $1 and kind = 'ready_for_serving'`, [o.order_id])).rows;
+  await db.query(`update employees set is_active = true where id = $1`, [w2]);
+  assert(n.length === 1 && n[0].target_employee_id === null && n[0].code === "waiter", "expected a waiter-role notification: " + JSON.stringify(n));
+});
+await test("Phase 16: an active assigned waiter is told personally and the other waiter is not", async () => {
+  const o = await mixed();
+  await db.query(`update orders set assigned_waiter_id = $1 where id = $2`, [w1, o.order_id]);
+  await asStaff(kit, () => setSt(o.order_id, "kitchen", "ready"));
+  const seen1 = (await mine(w1)).items.filter((i) => i.order_id === o.order_id && i.kind === "ready_for_serving");
+  const seen2 = (await mine(w2)).items.filter((i) => i.order_id === o.order_id && i.kind === "ready_for_serving");
+  assert(seen1.length === 1 && seen2.length === 0, `w1 saw ${seen1.length}, w2 saw ${seen2.length}`);
+});
+await test("Phase 16: repeating a waiter step is a no-op with one history row; a different step still fails", async () => {
+  const o = await dine();
+  await asStaff(w1, async () => { await adv(o.order_id, "received"); await adv(o.order_id, "received"); });
+  const h = (await db.query(`select count(*)::int c from order_status_history where order_id = $1 and to_status = 'received'`, [o.order_id])).rows[0].c;
+  assert(h === 1, "history rows for received: " + h);
+  await asStaff(w1, () => expectError(adv(o.order_id, "served"), /cannot change it/, "skipping a step"));
+});
+await test("Phase 16: late orders are escalated once to supervisors and managers; stage summary counts them", async () => {
+  const o = await dine();
+  await db.query(`update orders set created_at = now() - interval '30 minutes' where id = $1`, [o.order_id]);
+  await db.query(`set session_replication_role = replica`);   // the history table is append-only; age it as the test owner
+  await db.query(`update order_status_history set changed_at = now() - interval '30 minutes' where order_id = $1`, [o.order_id]);
+  await db.query(`set session_replication_role = origin`);
+  await asStaff(sup, async () => { await db.query(`select my_notifications(10)`); await db.query(`select my_notifications(10)`); });
+  const n = (await db.query(`select count(*)::int c from notifications where order_id = $1 and kind = 'order_delayed' and target_role_id = (select id from roles where code = 'supervisor')`, [o.order_id])).rows[0].c;
+  assert(n === 1, "delayed notifications: " + n);
+  let sum; await asStaff(sup, async () => { sum = (await db.query(`select stage_summary() s`)).rows[0].s; });
+  assert(sum.pending.count >= 1 && sum.pending.late >= 1 && sum.pending.oldest_minutes >= 29 && sum.delayed >= 1, JSON.stringify(sum));
+  await asStaff(w1, () => expectError(db.query(`select stage_summary()`), /cannot open/, "waiter"));
+  await asStaff(w1, async () => {
+    const r = await mine(w1);
+    assert(!r.items.some((i) => i.kind === "order_delayed"), "waiters must not get delay alerts");
+  });
 });
 console.log(`\n${passes} passed, ${failures} failed`);
 process.exit(failures ? 1 : 0);

@@ -18,7 +18,10 @@ export function describeNotification(n: StaffNotification, role: string): { text
     case "waiter_assignment": return { text: `Order ${no} was assigned to you`, href: "/staff/waiter" };
     case "kitchen_order": return { text: `Kitchen: order ${no} · ${Number(p.item_lines) || 1} ${Number(p.item_lines) === 1 ? "line" : "lines"}`, href: "/staff/kitchen" };
     case "bar_order": return { text: `Bar: order ${no} · ${Number(p.item_lines) || 1} ${Number(p.item_lines) === 1 ? "line" : "lines"}`, href: "/staff/bar" };
-    case "ready_for_serving": return { text: `Order ${no} is ready to serve${p.table ? ` · Table ${str(p.table)}` : ""}`, href: "/staff/waiter" };
+    case "ready_for_serving":
+      if (p.partial) return { text: `${p.station === "bar" ? "Drinks" : "Food"} for order ${no} ready to serve${p.table ? ` · Table ${str(p.table)}` : ""} (${p.waiting_for === "bar" ? "drinks" : "food"} still coming)`, href: "/staff/waiter" };
+      return { text: `Order ${no} is ready to serve${p.table ? ` · Table ${str(p.table)}` : ""}`, href: "/staff/waiter" };
+    case "order_delayed": return { text: `Late: order ${no} has been "${str(p.status).replace(/_/g, " ")}" for ${Number(p.minutes) || "?"} min (limit ${Number(p.limit) || "?"})${p.table ? ` · Table ${str(p.table)}` : ""}`, href: "/staff/overview" };
     case "ready_for_collection": return { text: `Order ${no} is ready for a rider`, href: "/staff/delivery" };
     case "delivery_assignment": {
       const e = str(p.event);

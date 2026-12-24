@@ -19,6 +19,12 @@ type Overview = {
   feedback: { count: number; average: number | null; complaints: number }; complaints: Complaint[];
 };
 
+type Stage = { count: number; oldest_minutes?: number; late?: number };
+const STAGES: [string, string][] = [
+  ["pending", "Waiting for a waiter"], ["awaiting_preparation", "Awaiting preparation"], ["preparing", "Being prepared"],
+  ["ready_to_serve", "Ready to serve"], ["awaiting_delivery", "Awaiting delivery"], ["on_the_way", "On the way"], ["completed_today", "Completed today"],
+];
+
 const LABELS: Record<string, string> = { pending: "New", received: "Accepted", confirmed: "Confirmed", preparing: "Preparing", ready: "Ready", out_for_delivery: "Out for delivery" };
 const time = new Intl.DateTimeFormat("en-GB", { timeStyle: "short", timeZone: "Africa/Blantyre" });
 
@@ -39,7 +45,9 @@ export default async function OverviewPage() {
   const access = await checkStaff(OVERVIEW_ROLES);
   if (!access.ok) return <AccessDenied reason={access.reason} />;
   await connection();
-  const { data, error } = await (await createClient()).rpc("ops_overview");
+  const sb = await createClient();
+  const [{ data, error }, stagesRes] = await Promise.all([sb.rpc("ops_overview"), sb.rpc("stage_summary")]);
+  const stages = (stagesRes.error ? null : stagesRes.data) as (Record<string, Stage> & { delayed?: number }) | null;   // optional: older databases lack migration 016
   if (error || !data) return <main><h1 className="text-3xl font-semibold">Operations overview</h1><p role="alert" className="mt-4 text-danger">Could not load the overview.</p></main>;
   const o = data as Overview;
   const canAct = access.staff.role === "supervisor" || access.staff.role === "manager";
@@ -56,6 +64,23 @@ export default async function OverviewPage() {
           ))}
         </ul>
       </Section>
+      {stages && (
+        <Section id="ov-stages" title="Where every order is right now">
+          <ul className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
+            {STAGES.map(([k, label]) => {
+              const st = stages[k]; if (!st) return null;
+              const late = st.late ?? 0;
+              return (
+                <li key={k} data-stage={k} className={`rounded-lg border bg-background px-3 py-3 ${late > 0 ? "border-warning" : "border-border"}`}>
+                  <p className="text-3xl font-semibold">{st.count}</p>
+                  <p className="text-sm text-muted-foreground">{label}</p>
+                  {k !== "completed_today" && st.count > 0 && <p className={`mt-1 text-xs ${late > 0 ? "font-semibold text-danger" : "text-muted-foreground"}`}>{late > 0 ? `${late} late · ` : ""}oldest {st.oldest_minutes ?? 0} min</p>}
+                </li>
+              );
+            })}
+          </ul>
+        </Section>
+      )}
       <Section id="ov-delayed" title={`Delayed orders (${o.delayed.length})`}>
         {o.delayed.length === 0 ? <p className="text-muted-foreground">Nothing is running late.</p> : (
           <ul className="flex flex-col gap-3">

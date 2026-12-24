@@ -88,3 +88,18 @@ Run `supabase/migrations/015_banner_focal_point.sql` in the Supabase SQL Editor 
 focus point to each banner. In Administration > Homepage banners, open a banner, tap the part of the picture that must
 always stay visible (for example the Cafe 92 sign), and check the "Wide screen" and "Phone" previews before saving.
 Until the migration is run the site keeps working; banners just use the automatic focus.
+
+## Migration 016: order flow reliability
+
+Run `supabase/migrations/016_order_flow_reliability.sql` in the Supabase SQL editor (after 015). It is safe to run once; it adds indexes and replaces
+the order functions in place. It also adds late-order alerts for supervisors and managers and the "where every order is" counts on the overview.
+
+To check what happened to a particular order, run this in the SQL editor (replace the number):
+
+```sql
+select n.created_at, n.kind, n.target_employee_id, r.code as target_role, n.payload->>'partial' as partial, n.acknowledged_at
+from notifications n left join roles r on r.id = n.target_role_id
+where n.order_id = (select id from orders where order_number = 'C92-YYYYMMDD-NNNN') order by n.created_at;
+```
+
+Tests: `npm run db:check` (fast, in-process), `npm run db:check:concurrency` (real PostgreSQL server, simultaneous connections, reads the change events the database emits).

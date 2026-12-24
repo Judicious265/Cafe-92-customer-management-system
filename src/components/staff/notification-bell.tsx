@@ -37,6 +37,7 @@ export function NotificationBell({ role }: { role: string }) {
   useEffect(() => { mutedRef.current = muted; }, [muted]);
   const panel = useRef<HTMLDivElement>(null);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const liveRef = useRef(false);
 
   // Browsers only allow sound after the person has touched the page once.
   useEffect(() => {
@@ -65,7 +66,8 @@ export function NotificationBell({ role }: { role: string }) {
   }, []);
 
   const load = useCallback(async () => {
-    const r = await listNotificationsAction();
+    let r: Awaited<ReturnType<typeof listNotificationsAction>>;
+    try { r = await listNotificationsAction(); } catch { setLive(false); return; }   // offline: keep what is on screen, try again soon
     if ("error" in r) return;
     const fresh = seen.current ? r.items.filter((n) => !n.acknowledged_at && !seen.current!.has(n.id)) : [];
     seen.current = new Set(r.items.map((n) => n.id));
@@ -94,9 +96,22 @@ export function NotificationBell({ role }: { role: string }) {
         .on("postgres_changes", { event: "*", schema: "public", table: "orders" }, refreshSoon)
         .on("postgres_changes", { event: "*", schema: "public", table: "order_items" }, refreshSoon)
         .on("postgres_changes", { event: "*", schema: "public", table: "delivery_assignments" }, refreshSoon)
-        .subscribe((status) => setLive(status === "SUBSCRIBED"));
+        .subscribe((status) => {
+          const ok = status === "SUBSCRIBED";
+          setLive(ok);
+          liveRef.current = ok;
+          // Anything that arrived while the connection was down is fetched the moment it is back (first connect included).
+          if (ok) void load();
+        });
     } catch { /* realtime unavailable: polling still works */ }
-    const poll = setInterval(() => { if (document.visibilityState === "visible") void load(); }, 15000);
+    // Safety net that never depends on the websocket: 15 s while the tab is in front, every 5 s if the live link is down,
+    // and a slow 60 s beat for tabs left in the background (the browser may slow it further).
+    let ticks = 0;
+    const poll = setInterval(() => {
+      ticks++;
+      const visible = document.visibilityState === "visible";
+      if (visible ? (!liveRef.current || ticks % 3 === 0) : ticks % 12 === 0) void load();
+    }, 5000);
     const onVisible = () => { if (document.visibilityState === "visible") void load(); };
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("online", onVisible);
