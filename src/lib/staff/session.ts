@@ -46,4 +46,9 @@ export const RIDER_ROLES: StaffRole[] = ["delivery"];
 export const FINANCE_ROLES: StaffRole[] = ["finance", "manager"];
 export const REPORT_ROLES: StaffRole[] = ["supervisor", "manager", "finance", "admin"];
 export const ADMIN_ROLES: StaffRole[] = ["admin"];
+/** Who may open the menu page: edit directly (admin, supervisor), suggest changes (kitchen, bartender) or approve them (manager too). */
+export const MENU_ROLES: StaffRole[] = ["admin", "supervisor", "manager", "kitchen", "bartender"];
+export const MENU_DIRECT_ROLES: StaffRole[] = ["admin", "supervisor"];
+export const MENU_PROPOSE_ROLES: StaffRole[] = ["kitchen", "bartender"];
+export const MENU_APPROVER_ROLES: StaffRole[] = ["admin", "supervisor", "manager"];
 export const OVERVIEW_ROLES: StaffRole[] = ["supervisor", "manager", "admin"];

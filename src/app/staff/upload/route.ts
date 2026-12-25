@@ -27,13 +27,16 @@ export async function POST(req: Request) {
 
   const staff = await getStaff();
   if (!staff) return fail("Your session has ended. Please sign in again.", 401);
-  if (staff.role !== "admin") return fail("Your role cannot upload pictures.", 403);
+  // Menu photos: admin, supervisor, and kitchen / bartender (who send them for approval). Banners: admin only.
+  const canMenu = ["admin", "supervisor", "kitchen", "bartender"].includes(staff.role);
+  if (!canMenu) return fail("Your role cannot upload pictures.", 403);
 
   let form: FormData;
   try { form = await req.formData(); } catch { return fail("The upload could not be read. Please try again.", 400); }
   const file = form.get("file");
   const kind = String(form.get("kind") ?? "");
   if (!(kind in KINDS)) return fail("Unknown picture type.", 400);
+  if (kind === "banner" && staff.role !== "admin") return fail("Your role cannot upload pictures.", 403);
   if (!(file instanceof File) || file.size === 0) return fail("Choose a picture first.", 400);
   if (file.size > MAX_BYTES) return fail("That picture is too large. Choose one under 4 MB.", 413);
 

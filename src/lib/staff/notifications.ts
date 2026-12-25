@@ -21,6 +21,8 @@ export function describeNotification(n: StaffNotification, role: string): { text
     case "ready_for_serving":
       if (p.partial) return { text: `${p.station === "bar" ? "Drinks" : "Food"} for order ${no} ready to serve${p.table ? ` · Table ${str(p.table)}` : ""} (${p.waiting_for === "bar" ? "drinks" : "food"} still coming)`, href: "/staff/waiter" };
       return { text: `Order ${no} is ready to serve${p.table ? ` · Table ${str(p.table)}` : ""}`, href: "/staff/waiter" };
+    case "menu_change_pending": return { text: `Menu change to approve: ${str(p.title)} (from ${str(p.by) || "staff"})`, href: "/staff/menu" };
+    case "menu_change_decided": return { text: `${p.approved ? "Approved" : "Rejected"}: ${str(p.title)}${p.note ? ` — ${str(p.note)}` : ""}`, href: "/staff/menu" };
     case "order_delayed": return { text: `Late: order ${no} has been "${str(p.status).replace(/_/g, " ")}" for ${Number(p.minutes) || "?"} min (limit ${Number(p.limit) || "?"})${p.table ? ` · Table ${str(p.table)}` : ""}`, href: "/staff/overview" };
     case "ready_for_collection": return { text: `Order ${no} is ready for a rider`, href: "/staff/delivery" };
     case "delivery_assignment": {

@@ -3,7 +3,7 @@ import http from "node:http";
 import { randomUUID, createHash } from "node:crypto";
 
 const T = { customers: [], customer_sessions: [], phone_otps: [], orders: [],
-  menu_categories: [], menu_items_public: [], menu_item_customisations: [], delivery_zones_public: [], tables: [], table_sessions: [], employees: [], order_status_history: [], delivery_assignments: [], payments: [], payment_transactions: [], expenses: [], restaurant_settings: [], notifications: [], menu_items: [], delivery_zones: [], delivery_fees: [], promotional_banners: [], customer_feedback: [], audit_logs: [], roles: [], permissions: [], role_permissions: [] };
+  menu_categories: [], menu_items_public: [], menu_item_customisations: [], delivery_zones_public: [], tables: [], table_sessions: [], employees: [], order_status_history: [], delivery_assignments: [], payments: [], payment_transactions: [], expenses: [], restaurant_settings: [], notifications: [], menu_items: [], delivery_zones: [], delivery_fees: [], promotional_banners: [], customer_feedback: [], audit_logs: [], roles: [], permissions: [], role_permissions: [], menu_change_requests: [] };
 
 // Seed data for the ordering flows. Real validation lives in SQL (place_order) and is tested by `npm run db:check`;
 // this stand-in only mirrors enough of it to exercise the web app end to end.
@@ -130,6 +130,7 @@ const server = http.createServer(async (req, res) => {
   // --- test helpers ---------------------------------------------------------------
   if (path === "/__limits/clear") { limits.clear(); return json(res, 200, {}); }
   if (path === "/__state") return json(res, 200, T);
+  if (path === "/__seed/clear-notifications" && req.method === "POST") { const k = url.searchParams.get("kind"); T.notifications = T.notifications.filter((n) => !n.kind.startsWith(k)); return json(res, 200, {}); }
   if (path === "/__seed/notification" && req.method === "POST") {
     const n = { id: id(), order_id: null, target_employee_id: null, target_role: null, payload: {}, created_at: new Date().toISOString(), acknowledged_at: null, ...JSON.parse(bodyText) };
     T.notifications.push(n); if (!url.searchParams.get("quiet")) pushChange("notifications", "INSERT", n);
@@ -455,6 +456,75 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { unread: T.notifications.filter((n) => mineN(n) && !n.acknowledged_at).length,
       items: list.map((n) => ({ id: n.id, kind: n.kind, order_id: n.order_id, order_number: n.payload.order_number ?? null, payload: n.payload, created_at: n.created_at, acknowledged_at: n.acknowledged_at })) });
   }
+  // --- Menu change approval (migration 017) ---------------------------------------------------------
+  const MENU_FN = ["propose_menu_change", "decide_menu_change", "withdraw_menu_change", "list_menu_changes", "menu_editor_data"];
+  if (MENU_FN.some((n) => path === `/rest/v1/rpc/${n}`)) {
+    const u = userFromAuth(req); const a = JSON.parse(bodyText || "{}"); const fn = path.split("/").pop();
+    const bad = (m) => json(res, 400, { code: "P0001", message: m });
+    if (!u) return bad("C92: Staff sign-in required.");
+    const approver = ["manager", "supervisor", "admin"].includes(u.role);
+    const station = u.role === "kitchen" ? "kitchen" : u.role === "bartender" ? "bar" : null;
+    const catOf = (cid) => T.menu_categories.find((c) => c.id === cid);
+    const notify = (n) => { const row = { id: id(), order_id: null, target_employee_id: null, target_role: null, created_at: new Date().toISOString(), acknowledged_at: null, ...n }; T.notifications.push(row); pushChange("notifications", "INSERT", row); };
+    if (fn === "menu_editor_data") {
+      if (!station) return bad("C92: You cannot open this page.");
+      const categories = T.menu_categories.filter((c) => c.station === station);
+      const items = T.menu_items.filter((i) => categories.some((c) => c.id === i.category_id)).map(({ cost_price, ...rest }) => rest);
+      return json(res, 200, { categories, items });
+    }
+    if (fn === "list_menu_changes") {
+      if (!approver && !station) return bad("C92: You cannot open this page.");
+      const list = T.menu_change_requests.filter((q) => approver || q.requested_by === u.id).map((q) => ({
+        ...q, requester: T.employees.find((e) => e.id === q.requested_by)?.full_name, decider: T.employees.find((e) => e.id === q.decided_by)?.full_name ?? null,
+        current: q.target_id ? (q.kind === "item" ? T.menu_items.find((i) => i.id === q.target_id) : catOf(q.target_id)) ?? null : null }));
+      return json(res, 200, list.sort((x, y) => (y.status === "pending") - (x.status === "pending") || y.created_at.localeCompare(x.created_at)));
+    }
+    if (fn === "propose_menu_change") {
+      if (!station) return bad("C92: Your role cannot suggest menu changes.");
+      const pl = a.p_payload ?? {};
+      if (String(pl.name ?? "").trim().length < 2) return bad("C92: Enter the item name (2 to 100 characters).");
+      if (a.p_kind === "item") {
+        if (catOf(pl.category_id)?.station !== station) return bad("C92: Choose one of your own station's categories.");
+        if (!(Number(pl.price) >= 0)) return bad("C92: Enter a valid price in MWK.");
+      }
+      if (a.p_target) for (const q of T.menu_change_requests) if (q.requested_by === u.id && q.status === "pending" && q.target_id === a.p_target) q.status = "withdrawn";
+      const q = { id: id(), requested_by: u.id, station, kind: a.p_kind, target_id: a.p_target ?? null, payload: { ...pl, name: String(pl.name).trim(), ...(a.p_kind === "category" ? { is_alcoholic: u.role === "bartender" && !!pl.is_alcoholic } : {}) }, status: "pending", decided_by: null, decided_at: null, decision_note: null, created_at: new Date().toISOString() };
+      T.menu_change_requests.push(q);
+      const by = T.employees.find((e) => e.id === u.id)?.full_name;
+      for (const r of ["manager", "supervisor", "admin"]) notify({ kind: "menu_change_pending", target_role: r, payload: { title: `${q.target_id ? "Change to" : "New"} ${q.kind}: ${q.payload.name}`, by, station, request_id: q.id } });
+      return json(res, 200, q.id);
+    }
+    if (fn === "withdraw_menu_change") {
+      const q = T.menu_change_requests.find((x) => x.id === a.p_id && x.requested_by === u.id);
+      if (!q) return bad("C92: Request not found.");
+      if (q.status === "pending") q.status = "withdrawn"; else if (q.status !== "withdrawn") return bad(`C92: This request was already ${q.status}.`);
+      return json(res, 200, "withdrawn");
+    }
+    if (fn === "decide_menu_change") {
+      if (!approver) return bad("C92: Only a manager, supervisor or administrator can decide this.");
+      const q = T.menu_change_requests.find((x) => x.id === a.p_id);
+      if (!q) return bad("C92: Request not found.");
+      const to = a.p_approve ? "approved" : "rejected";
+      if (q.status === to) return json(res, 200, to);
+      if (q.status !== "pending") return bad(`C92: This request was already ${q.status}.`);
+      if (!a.p_approve && String(a.p_note ?? "").trim().length < 3) return bad("C92: Please give a short reason for rejecting.");
+      if (a.p_approve) {
+        if (q.kind === "item") {
+          const row = { category_id: q.payload.category_id, name: q.payload.name, price: Number(q.payload.price), description: q.payload.description || null, image_url: q.payload.image_url || null, prep_notes: q.payload.prep_notes || null, is_available: !!q.payload.is_available, is_special: !!q.payload.is_special };
+          const ex = q.target_id && T.menu_items.find((i) => i.id === q.target_id);
+          if (ex) { Object.assign(ex, row); Object.assign(T.menu_items_public.find((i) => i.id === ex.id) ?? {}, row); }
+          else { const n = { id: id(), created_at: new Date().toISOString(), cost_price: null, ...row }; T.menu_items.push(n); T.menu_items_public.push({ ...n }); }
+        } else {
+          const row = { name: q.payload.name, sort_order: Number(q.payload.sort_order ?? 0), is_active: !!q.payload.is_active, is_alcoholic: !!q.payload.is_alcoholic };
+          const ex = q.target_id && catOf(q.target_id);
+          if (ex) Object.assign(ex, row); else T.menu_categories.push({ id: id(), station: q.station, ...row });
+        }
+      }
+      Object.assign(q, { status: to, decided_by: u.id, decided_at: new Date().toISOString(), decision_note: a.p_note ?? null });
+      notify({ kind: "menu_change_decided", target_employee_id: q.requested_by, payload: { title: `${q.target_id ? "Change to" : "New"} ${q.kind}: ${q.payload.name}`, approved: !!a.p_approve, note: a.p_note ?? null } });
+      return json(res, 200, to);
+    }
+  }
   const ADM = ["admin_list_employees", "admin_set_employee", "admin_create_employee", "admin_list_customers", "admin_unlock_customer", "admin_audit", "handle_feedback", "reassign_order", "ops_overview", "submit_feedback"];
   if (ADM.some((n) => path === `/rest/v1/rpc/${n}`)) {
     const u = userFromAuth(req);
@@ -627,7 +697,7 @@ const server = http.createServer(async (req, res) => {
 
   if (CONFIG.has(table) && req.method !== "GET") {
     const wu = userFromAuth(req);
-    if (wu && wu.role !== "admin") return json(res, 403, { code: "42501", message: `new row violates row-level security policy for table "${table}"` });
+    if (wu && !(wu.role === "admin" || (wu.role === "supervisor" && ["menu_items", "menu_categories", "menu_item_customisations"].includes(table)))) return json(res, 403, { code: "42501", message: `new row violates row-level security policy for table "${table}"` });
   }
   if (req.method === "POST" && table === "restaurant_settings") {
     const b = JSON.parse(bodyText); const cur = rows.find((r) => r.key === b.key);

@@ -6,7 +6,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import { friendlyOrderError } from "@/lib/orders/checkout";
 import type { AdminFormState } from "./admin-types";
-import { getStaff, type StaffRole } from "./session";
+import { getStaff, MENU_APPROVER_ROLES, MENU_DIRECT_ROLES, MENU_PROPOSE_ROLES, type StaffRole } from "./session";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STATIONS = new Set(["kitchen", "bar"]);
@@ -48,9 +48,38 @@ const done = (paths: string[], message = "Saved."): AdminFormState => {
   return { ok: true, message };
 };
 
+// Kitchen / bartender: the change is only recorded as a request; nothing on the menu changes until it is approved.
+async function propose(kind: "item" | "category", target: string | null, payload: Record<string, unknown>): Promise<AdminFormState> {
+  const { error } = await (await createClient()).rpc("propose_menu_change", { p_kind: kind, p_target: target, p_payload: payload });
+  return error ? fail(error, "proposeMenuChange") : done(["/staff/menu"], "Sent for approval. The menu will change once a manager, supervisor or administrator approves it.");
+}
+
+export async function decideMenuChangeAction(_p: AdminFormState, fd: FormData): Promise<AdminFormState> {
+  const g = await guard(MENU_APPROVER_ROLES); if ("error" in g) return { error: g.error };
+  const id = text(fd, "id"); const approve = text(fd, "decision") === "approve";
+  if (!UUID.test(id)) return { error: "Invalid request." };
+  const { error } = await (await createClient()).rpc("decide_menu_change", { p_id: id, p_approve: approve, p_note: text(fd, "note") || null });
+  return error ? fail(error, "decideMenuChange") : done(["/staff/menu", "/staff/admin/menu", "/menu", "/"], approve ? "Approved and saved to the menu." : "Rejected. The person has been told.");
+}
+
+export async function withdrawMenuChangeAction(_p: AdminFormState, fd: FormData): Promise<AdminFormState> {
+  const g = await guard(MENU_PROPOSE_ROLES); if ("error" in g) return { error: g.error };
+  const id = text(fd, "id"); if (!UUID.test(id)) return { error: "Invalid request." };
+  const { error } = await (await createClient()).rpc("withdraw_menu_change", { p_id: id });
+  return error ? fail(error, "withdrawMenuChange") : done(["/staff/menu"], "Withdrawn.");
+}
+
 // ---- Menu ---------------------------------------------------------------------------------------
 export async function saveCategoryAction(_p: AdminFormState, fd: FormData): Promise<AdminFormState> {
-  const g = await guard(["admin"]); if ("error" in g) return { error: g.error };
+  const g = await guard([...MENU_DIRECT_ROLES, ...MENU_PROPOSE_ROLES]); if ("error" in g) return { error: g.error };
+  if (MENU_PROPOSE_ROLES.includes(g.staff.role)) {
+    // Kitchen and bartender never save to the menu: the change goes to a manager, supervisor or administrator first.
+    const id = text(fd, "id");
+    if (id && !UUID.test(id)) return { error: "Invalid request." };
+    const sort = Number(text(fd, "sort_order") || "0");
+    if (!Number.isInteger(sort) || sort < -1000 || sort > 1000) return { error: "Sort order must be a whole number." };
+    return propose("category", id || null, { name: text(fd, "name"), sort_order: sort, is_active: flag(fd, "is_active"), is_alcoholic: flag(fd, "is_alcoholic") });
+  }
   const id = text(fd, "id"); const name = text(fd, "name"); const station = text(fd, "station");
   const sort = Number(text(fd, "sort_order") || "0");
   if (name.length < 2 || name.length > 60) return { error: "Enter a category name (2 to 60 characters)." };
@@ -60,11 +89,12 @@ export async function saveCategoryAction(_p: AdminFormState, fd: FormData): Prom
   const sb = await createClient();
   const { error } = id ? (UUID.test(id) ? await sb.from("menu_categories").update(row).eq("id", id) : { error: { message: "C92: Invalid request." } })
                        : await sb.from("menu_categories").insert(row);
-  return error ? fail(error, "saveCategory") : done(["/staff/admin/menu", "/menu", "/"]);
+  return error ? fail(error, "saveCategory") : done(["/staff/admin/menu", "/staff/menu", "/menu", "/"]);
 }
 
 export async function saveItemAction(_p: AdminFormState, fd: FormData): Promise<AdminFormState> {
-  const g = await guard(["admin"]); if ("error" in g) return { error: g.error };
+  const g = await guard([...MENU_DIRECT_ROLES, ...MENU_PROPOSE_ROLES]); if ("error" in g) return { error: g.error };
+  const proposing = MENU_PROPOSE_ROLES.includes(g.staff.role);
   const id = text(fd, "id"); const name = text(fd, "name"); const category = text(fd, "category_id");
   const price = money(fd, "price"); const cost = money(fd, "cost_price"); const image = text(fd, "image_url");
   if (!UUID.test(category)) return { error: "Choose a category." };
@@ -73,6 +103,13 @@ export async function saveItemAction(_p: AdminFormState, fd: FormData): Promise<
   if (cost !== null && (Number.isNaN(cost) || cost < 0 || cost > 10_000_000)) return { error: "Enter a valid cost price, or leave it empty." };
   if (image && (!isPictureLink(image) || image.length > 500)) return { error: "Choose a photo, or use a link that starts with https://." };
   if (text(fd, "description").length > 500 || text(fd, "prep_notes").length > 300) return { error: "The description or preparation note is too long." };
+  if (proposing) {
+    if (id && !UUID.test(id)) return { error: "Invalid request." };
+    return propose("item", id || null, {
+      category_id: category, name, price, description: text(fd, "description"), image_url: image, prep_notes: text(fd, "prep_notes"),
+      is_available: flag(fd, "is_available"), is_special: flag(fd, "is_special"),
+    });
+  }
   const row = {
     category_id: category, name, description: text(fd, "description") || null, price, cost_price: cost,
     image_url: image || null, prep_notes: text(fd, "prep_notes") || null, is_available: flag(fd, "is_available"), is_special: flag(fd, "is_special"),
@@ -80,7 +117,7 @@ export async function saveItemAction(_p: AdminFormState, fd: FormData): Promise<
   const sb = await createClient();
   const { error } = id ? (UUID.test(id) ? await sb.from("menu_items").update(row).eq("id", id) : { error: { message: "C92: Invalid request." } })
                        : await sb.from("menu_items").insert(row);
-  return error ? fail(error, "saveItem") : done(["/staff/admin/menu", "/menu", "/"]);
+  return error ? fail(error, "saveItem") : done(["/staff/admin/menu", "/staff/menu", "/menu", "/"]);
 }
 
 // ---- Tables --------------------------------------------------------------------------------------

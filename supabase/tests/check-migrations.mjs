@@ -987,7 +987,7 @@ await test("the audit log is read-only and visible only to admins", async () => 
   });
 });
 await test("only admins reach the admin tables; staff and anonymous users cannot change configuration", async () => {
-  for (const [who, uid] of [["manager", mgr], ["waiter", w1], ["supervisor", sup], ["finance", fo], ["kitchen", kit]]) {
+  for (const [who, uid] of [["manager", mgr], ["waiter", w1], ["finance", fo], ["kitchen", kit]]) {   // supervisor may edit the menu since 017
     await asStaff(uid, async () => {
       await expectError(q1(`insert into menu_categories (name, station) values ('x','kitchen')`), /row-level security/, who + " category");
       await expectError(q1(`insert into delivery_zones (name) values ('x')`), /row-level security/, who + " zone");
@@ -1223,7 +1223,7 @@ await test("a served and paid dine-in order is counted everywhere it should be",
   const rw = await mkStaff("waiter", "Report Waiter");
   const before = await report(mgr, D, D);
   const o = await dine(t7a.qr_token, 2);
-  await db.query(`update orders set assigned_waiter_id = $2, created_at = now() - interval '30 minutes' where id = $1`, [o.order_id, rw]);
+  await db.query(`update orders set assigned_waiter_id = $2, created_at = greatest(now() - interval '30 minutes', (date_trunc('day', now() at time zone 'Africa/Blantyre') at time zone 'Africa/Blantyre') + interval '1 second') where id = $1`, [o.order_id, rw]);
   await asStaff(sup, async () => { await adv(o.order_id, "received"); await adv(o.order_id, "confirmed"); });
   await asStaff(kit, () => setSt(o.order_id, "kitchen", "ready"));
   await asStaff(rw, async () => { await adv(o.order_id, "served"); });
@@ -1241,7 +1241,9 @@ await test("a served and paid dine-in order is counted everywhere it should be",
   assert(num(after.by_type.dine_in) === num(before.by_type.dine_in) + 1, "order type split");
   const w = after.waiters.find((x) => x.id === rw);
   assert(w && w.orders === 1 && w.served === 1 && num(w.sales) === num(p.amount) + 0 || (w && w.orders === 1 && w.served === 1), "waiter row");
-  assert(w && num(w.avg_serve_minutes) >= 29.5 && num(w.avg_serve_minutes) <= 31, "waiter avg serve minutes: " + w?.avg_serve_minutes);
+  const since = (await db.query(`select extract(epoch from now() - ((date_trunc('day', now() at time zone 'Africa/Blantyre') at time zone 'Africa/Blantyre') + interval '1 second')) / 60 as m`)).rows[0].m;
+  const want = Math.min(30, Number(since));   // in the first half hour after local midnight the order is backdated only to the start of the day
+  assert(w && num(w.avg_serve_minutes) >= want - 0.5 && num(w.avg_serve_minutes) <= want + 1, "waiter avg serve minutes: " + w?.avg_serve_minutes + " wanted about " + want);
   const cash = (r) => r.payments.by_method.find((m) => m.method === "cash");
   assert(num(cash(after).amount) === num(cash(before)?.amount) + num(p.amount), "payments by method");
 });
@@ -1331,7 +1333,7 @@ await test("signed-in staff cannot write to orders, payments, accounts, roles or
 await test("every function the API roles can run is on an approved list; the server-only ones are not", async () => {
   const ext = /^(pgp_|armor$|dearmor$|crypt$|decrypt|encrypt|digest$|hmac$|gen_salt$|gen_random|fips_mode$)/;
   const exec = async (role) => (await cat(`select distinct p.proname n from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.prokind = 'f' and p.prorettype <> 'trigger'::regtype and has_function_privilege('${role}', p.oid, 'execute') order by 1`)).map((r) => r.n).filter((n) => !ext.test(n));
-  const STAFF_FUNCTIONS = ["ack_notifications", "admin_audit", "admin_list_customers", "admin_list_employees", "admin_set_employee", "admin_unlock_customer", "advance_order", "analytics_report", "approve_expense", "assign_delivery", "close_table_session", "confirm_payment", "current_role_code", "delivery_board", "finance_board", "finance_summary", "handle_feedback", "has_permission", "my_notifications", "ops_overview", "reassign_order", "record_expense", "refund_payment", "reject_payment", "rider_jobs", "rider_update", "set_item_availability", "set_station_state", "stage_summary", "station_tickets"];
+  const STAFF_FUNCTIONS = ["ack_notifications", "admin_audit", "admin_list_customers", "admin_list_employees", "admin_set_employee", "admin_unlock_customer", "advance_order", "analytics_report", "approve_expense", "assign_delivery", "close_table_session", "confirm_payment", "current_role_code", "decide_menu_change", "delivery_board", "finance_board", "finance_summary", "handle_feedback", "has_permission", "list_menu_changes", "menu_editor_data", "my_notifications", "ops_overview", "propose_menu_change", "reassign_order", "record_expense", "refund_payment", "reject_payment", "rider_jobs", "rider_update", "withdraw_menu_change", "set_item_availability", "set_station_state", "stage_summary", "station_tickets"];
   const auth = await exec("authenticated");
   assert(JSON.stringify(auth) === JSON.stringify([...STAFF_FUNCTIONS].sort()), "authenticated can run: " + auth.filter((n) => !STAFF_FUNCTIONS.includes(n)).join(", ") + " | missing: " + STAFF_FUNCTIONS.filter((n) => !auth.includes(n)).join(", "));
   const anon = await exec("anon");
@@ -1426,6 +1428,104 @@ await test("Phase 16: late orders are escalated once to supervisors and managers
     const r = await mine(w1);
     assert(!r.items.some((i) => i.kind === "order_delayed"), "waiters must not get delay alerts");
   });
+});
+
+// ---- Phase 17: menu changes needing approval -------------------------------------------------------------------
+console.log("Phase 17: menu management and approval");
+const mcat = await p6q(`insert into menu_categories (name, station) values ('P17 Food','kitchen') returning id`);
+const bcat17 = await p6q(`insert into menu_categories (name, station, is_alcoholic) values ('P17 Drinks','bar',true) returning id`);
+const mitem = await p6q(`insert into menu_items (category_id, name, price, cost_price) values ($1,'P17 Stew',9000,3000) returning id`, [mcat.id]);
+const propose = (uid, kind, target, payload) => asStaff(uid, async () => (await db.query(`select propose_menu_change($1,$2,$3::jsonb) id`, [kind, target, JSON.stringify(payload)])).rows[0].id);
+const decide = (uid, id, ok, note = null) => asStaff(uid, async () => (await db.query(`select decide_menu_change($1,$2,$3) s`, [id, ok, note])).rows[0].s);
+const itemPayload = (over = {}) => ({ category_id: mcat.id, name: "P17 Nsima", price: 4500, description: "Maize meal", is_available: true, is_special: false, ...over });
+const priceOf = async (id) => Number((await p6q(`select price from menu_items where id = $1`, [id])).price);
+
+await test("supervisor can edit the menu directly; manager, waiter, finance cannot; kitchen and bartender cannot write at all", async () => {
+  await asStaff(sup, async () => { await db.query(`update menu_items set price = 9100 where id = $1`, [mitem.id]); });
+  assert((await priceOf(mitem.id)) === 9100, "supervisor edit did not save");
+  await db.query(`update menu_items set price = 9000 where id = $1`, [mitem.id]);
+  for (const [who, uid] of [["manager", mgr], ["waiter", w1], ["finance", fo], ["kitchen", kit], ["bartender", bar]]) {
+    await asStaff(uid, async () => {
+      assert(await noEffect(`update menu_items set price = 1 where id = $1 returning id`, [mitem.id]), who + " changed a price directly");
+      await expectError(db.query(`insert into menu_items (category_id, name, price) values ($1,'sneaky',1)`, [mcat.id]), /row-level security|permission denied/, who + " insert");
+    });
+  }
+  assert((await priceOf(mitem.id)) === 9000, "price changed");
+});
+await test("kitchen proposes a new item: nothing is saved until approved; approvers are told", async () => {
+  const id = await propose(kit, "item", null, itemPayload());
+  assert((await seen(`select count(*) from menu_items where name = 'P17 Nsima'`)) === 0, "saved before approval");
+  for (const uid of [mgr, sup, adminUser]) {
+    const r = await mine(uid);
+    assert(r.items.some((n) => n.kind === "menu_change_pending" && n.payload.request_id === id), "approver not told");
+  }
+  assert(!(await mine(w1)).items.some((n) => n.kind === "menu_change_pending"), "waiter was told");
+  await decide(mgr, id, true);
+  const row = await p6q(`select price, description from menu_items where name = 'P17 Nsima'`);
+  assert(Number(row.price) === 4500 && row.description === "Maize meal", "approved change not saved");
+  assert((await mine(kit)).items.some((n) => n.kind === "menu_change_decided" && n.payload.approved === true), "requester not told");
+});
+await test("an edit to an existing item is applied only on approval; rejection needs a reason and changes nothing", async () => {
+  const id = await propose(kit, "item", mitem.id, itemPayload({ name: "P17 Stew", price: 9500 }));
+  assert((await priceOf(mitem.id)) === 9000, "saved early");
+  await asStaff(sup, () => expectError(db.query(`select decide_menu_change($1,false,null)`, [id]), /reason/, "reject without reason"));
+  assert(await decide(sup, id, false, "Price too high") === "rejected", "not rejected");
+  assert((await priceOf(mitem.id)) === 9000, "rejected change was saved");
+  assert((await mine(kit)).items.some((n) => n.kind === "menu_change_decided" && n.payload.approved === false && n.payload.note === "Price too high"), "no rejection notice");
+  const id2 = await propose(kit, "item", mitem.id, itemPayload({ name: "P17 Stew", price: 9500 }));
+  await decide(adminUser, id2, true);
+  assert((await priceOf(mitem.id)) === 9500, "approved edit missing");
+  assert(Number((await p6q(`select cost_price from menu_items where id = $1`, [mitem.id])).cost_price) === 3000, "cost price must not change");
+});
+await test("deciding twice: same decision is a no-op, the opposite is refused; two approvers at once cannot double-apply", async () => {
+  const id = await propose(kit, "item", null, itemPayload({ name: "P17 Once" }));
+  await decide(mgr, id, true); await decide(sup, id, true);
+  assert((await seen(`select count(*) from menu_items where name = 'P17 Once'`)) === 1, "applied twice");
+  await asStaff(sup, () => expectError(db.query(`select decide_menu_change($1,false,'too late')`, [id]), /already approved/, "opposite decision"));
+});
+await test("stations are separate: kitchen cannot touch drinks, bartender cannot touch food; they cannot decide anything", async () => {
+  await expectError(propose(kit, "item", null, itemPayload({ category_id: bcat17.id })), /own station/, "kitchen into drinks category");
+  await expectError(propose(bar, "item", null, itemPayload()), /own station/, "bartender into food category");
+  await expectError(propose(bar, "item", mitem.id, itemPayload({ category_id: bcat17.id })), /own station/, "bartender editing a food item");
+  const id = await propose(bar, "item", null, itemPayload({ category_id: bcat17.id, name: "P17 Ale", price: 3000 }));
+  for (const [who, uid] of [["kitchen", kit], ["bartender", bar], ["waiter", w1], ["finance", fo]]) await asStaff(uid, () => expectError(db.query(`select decide_menu_change($1,true,null)`, [id]), /Only a manager/, who));
+  await decide(mgr, id, true);
+  assert((await p6q(`select c.station from menu_items i join menu_categories c on c.id = i.category_id where i.name = 'P17 Ale'`)).station === "bar", "wrong station");
+  for (const [who, uid] of [["waiter", w1], ["finance", fo], ["delivery", r1]]) await asStaff(uid, () => expectError(db.query(`select propose_menu_change('item', null, '{}')`), /cannot suggest/, who));
+});
+await test("proposals are validated like direct edits: names, prices, picture links, category rules", async () => {
+  await expectError(propose(kit, "item", null, itemPayload({ name: "x" })), /item name/, "short name");
+  await expectError(propose(kit, "item", null, itemPayload({ price: -1 })), /valid price/, "negative price");
+  await expectError(propose(kit, "item", null, itemPayload({ price: "abc" })), /valid price/, "text price");
+  await expectError(propose(kit, "item", null, itemPayload({ image_url: "javascript:alert(1)" })), /https/, "bad picture link");
+  await expectError(propose(kit, "item", null, itemPayload({ image_url: "http://x/y.jpg" })), /https/, "http picture link");
+  const id = await propose(kit, "category", null, { name: "P17 Snacks", sort_order: 3, is_alcoholic: true, station: "bar" });
+  await decide(mgr, id, true);
+  const c = await p6q(`select station, is_alcoholic, sort_order from menu_categories where name = 'P17 Snacks'`);
+  assert(c.station === "kitchen" && c.is_alcoholic === false && c.sort_order === 3, "kitchen category: " + JSON.stringify(c));
+});
+await test("a newer suggestion replaces the waiting one; the requester can withdraw; others cannot see or withdraw it", async () => {
+  const a = await propose(kit, "item", mitem.id, itemPayload({ name: "P17 Stew", price: 9600 }));
+  const b = await propose(kit, "item", mitem.id, itemPayload({ name: "P17 Stew", price: 9700 }));
+  const list = await asStaff(kit, async () => (await db.query(`select list_menu_changes() l`)).rows[0].l);
+  assert(list.find((x) => x.id === a).status === "withdrawn" && list.find((x) => x.id === b).status === "pending", "not replaced");
+  const other = await mkStaff("kitchen", "Cook Two");
+  assert(!(await asStaff(other, async () => (await db.query(`select list_menu_changes() l`)).rows[0].l)).some((x) => x.id === b), "another cook sees it");
+  await asStaff(other, () => expectError(db.query(`select withdraw_menu_change($1)`, [b]), /not found/, "other cook withdrawing"));
+  await asStaff(kit, async () => { await db.query(`select withdraw_menu_change($1)`, [b]); await db.query(`select withdraw_menu_change($1)`, [b]); });
+  await asStaff(mgr, () => expectError(db.query(`select decide_menu_change($1,true,null)`, [b]), /already withdrawn/, "approving a withdrawn request"));
+  assert((await priceOf(mitem.id)) === 9500, "withdrawn change was saved");
+  const mgrList = await asStaff(mgr, async () => (await db.query(`select list_menu_changes() l`)).rows[0].l);
+  assert(mgrList.some((x) => x.id === b), "approver cannot see the full list");
+});
+await test("kitchen's editor data holds only its own station and never a cost price; the table is closed to the API", async () => {
+  const d = await asStaff(kit, async () => (await db.query(`select menu_editor_data() d`)).rows[0].d);
+  assert(d.categories.every((c) => c.station === "kitchen") && d.items.length > 0, "station filter");
+  assert(d.items.every((i) => !("cost_price" in i)), "cost price exposed");
+  assert(!d.items.some((i) => i.name === "P17 Ale"), "drinks shown to the kitchen");
+  await asStaff(bar, () => expectError(db.query(`select menu_editor_data() d`).then((r) => { if (!r.rows[0].d.items.every((i) => i.name !== "P17 Stew")) throw new Error("food shown to bar"); throw new Error("ok"); }), /ok/, "bar view"));
+  for (const uid of [kit, bar, sup, mgr, w1]) await asStaff(uid, () => expectError(db.query(`select * from menu_change_requests`), /permission denied/, "direct read"));
+  await asRole("anon", () => expectError(db.query(`select list_menu_changes()`), /permission denied/, "anon"));
 });
 console.log(`\n${passes} passed, ${failures} failed`);
 process.exit(failures ? 1 : 0);

@@ -4,6 +4,7 @@ import {
   DELIVERY_ADMIN_ROLES,
   FINANCE_ROLES,
   KITCHEN_ROLES,
+  MENU_ROLES,
   OVERVIEW_ROLES,
   REPORT_ROLES,
   RIDER_ROLES,
@@ -36,6 +37,7 @@ const ALL: { item: NavItem; roles: StaffRole[] }[] = [
   { roles: FINANCE_ROLES, item: { href: "/staff/finance/summary", label: "Sales summary", hint: "Takings by payment method for today, this week or this month.", icon: "summary", primary: false } },
   { roles: REPORT_ROLES, item: { href: "/staff/reports", label: "Reports", hint: "Sales, best sellers, peak hours and staff performance, with CSV export.", icon: "reports", primary: false } },
   { roles: TABLE_ADMIN_ROLES, item: { href: "/staff/tables", label: "Table QR codes", hint: "Print the QR code for each table.", icon: "tables", primary: false } },
+  { roles: MENU_ROLES.filter((r) => r !== "admin"), item: { href: "/staff/menu", label: "Menu", hint: "Edit the menu, or suggest changes for approval and review pending ones.", icon: "summary", primary: false } },
   { roles: ADMIN_ROLES, item: { href: "/staff/admin", label: "Administration", hint: "Menu, prices, staff accounts, delivery areas, settings and the audit log.", icon: "admin", primary: true } },
 ];
 

@@ -103,3 +103,16 @@ where n.order_id = (select id from orders where order_number = 'C92-YYYYMMDD-NNN
 ```
 
 Tests: `npm run db:check` (fast, in-process), `npm run db:check:concurrency` (real PostgreSQL server, simultaneous connections, reads the change events the database emits).
+
+## Migration 017: menu management and approvals
+
+Run `supabase/migrations/017_menu_change_approval.sql` after 016.
+
+| Role | What they can do on the menu |
+| --- | --- |
+| Admin, Supervisor | Add and edit categories and items directly (permission `menu.manage`). |
+| Kitchen, Bartender | Suggest changes for their own station only (food or drinks). Nothing is saved until approved. They never see cost prices. (permission `menu.propose`) |
+| Manager, Supervisor, Admin | Approve or reject suggestions on **Staff > Menu**. Rejecting needs a short reason. |
+
+Kitchen and bartender are given `menu.propose` rather than `menu.manage` on purpose: `menu.manage` lets a signed-in account write to the menu tables directly through the API, which would skip the approval step.
+Approvers get a bell notification for each new suggestion; the person who suggested it is told the outcome. Menu photos can be uploaded by admin, supervisor, kitchen and bartender; homepage banners stay admin-only.

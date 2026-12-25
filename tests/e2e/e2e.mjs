@@ -16,7 +16,7 @@ function ok(name, cond, detail = "") {
   else { fail++; console.log(`  FAIL  ${name}${detail ? "\n        " + detail : ""}`); }
 }
 async function step(name, fn) {
-  try { await fn(); } catch (e) { fail++; console.log(`  FAIL  ${name} (threw)\n        ${String(e.message).split("\n")[0]}`); }
+  try { await fn(); } catch (e) { fail++; console.log(`  FAIL  ${name} (threw)\n        ${String(e.message).split("\n")[0]}\n        ${String(e.stack).split("\n").filter((l) => l.includes("e2e.mjs")).slice(0, 2).join(" | ")}`); }
 }
 
 const browser = await chromium.launch({ executablePath: process.env.E2E_CHROMIUM || undefined }); // E2E_CHROMIUM: optional path to an existing Chromium
@@ -1101,6 +1101,104 @@ await step("banners and menu: upload a picture from the device", async () => {
   ok("a signed-out visitor cannot upload", [301, 302, 307, 308, 401].includes(anonStatus), String(anonStatus));
   ok("the refused uploads stored nothing", (await (await fetch(`${MOCK}/__uploads`)).json()).length === ups.length + 1);
   await w2.ctx.close(); await anonCtx.ctx.close();
+});
+
+await step("menu approval: kitchen and bartender suggest, a manager or supervisor decides, supervisor edits directly", async () => {
+  const K2 = await newCtx("10.70.0.21"); const B2 = await newCtx("10.70.0.22"); const S2 = await newCtx("10.70.0.23"); const M2 = await newCtx("10.70.0.24");
+  await staffSignIn(K2.page, "cook@cafe92.test", "Cook-Pass-2026"); await staffSignIn(B2.page, "barman@cafe92.test", "Barman-Pass-2026");
+  await staffSignIn(S2.page, "super@cafe92.test", "Super-Pass-2026"); await staffSignIn(M2.page, "manager@cafe92.test", "Manager-Pass-2026");
+
+  // kitchen: sees the note, only food categories, no cost price
+  await K2.page.goto(`${BASE}/staff/menu`);
+  ok("kitchen sees that changes need approval", await visible(K2.page, "not saved to the menu straight away"));
+  ok("kitchen sees food categories only", await K2.page.locator("[data-category=\"Mains\"]").count() === 1 && await K2.page.locator("[data-category=\"Beers\"]").count() === 0);
+  await K2.page.getByText("Suggest a menu item", { exact: true }).click();
+  const kf = formWith(K2.page, "Add item (sent for approval)");
+  ok("kitchen has no cost price field", await kf.getByLabel(/Cost price/).count() === 0);
+  await kf.getByLabel("Item name").fill("Nsima and Beans");
+  await kf.getByLabel("Category").selectOption({ label: "Mains" });
+  await kf.getByLabel(/^Price/).fill("6500");
+  await submit(K2.page, "Add item (sent for approval)");
+  ok("kitchen is told it was sent for approval", (await K2.page.content()).includes("Sent for approval. The menu will change"));
+  let st = await state();
+  ok("nothing is saved to the menu before approval", !st.menu_items.some((i) => i.name === "Nsima and Beans") && st.menu_change_requests.some((q) => q.payload.name === "Nsima and Beans" && q.status === "pending"));
+
+  // an edit suggestion for an existing item changes nothing yet
+  await K2.page.goto(`${BASE}/staff/menu`);
+  const rice = st.menu_items.find((i) => i.name === "Rice and Chicken") ?? st.menu_items.find((i) => i.category_id === st.menu_categories.find((c) => c.name === "Mains").id);
+  await K2.page.locator(`[data-item="${rice.name}"]`).getByText(rice.name, { exact: true }).click();
+  const ef = K2.page.locator(`form[aria-label="Edit item ${rice.name}"]`);
+  await ef.getByLabel(/^Price/).fill(String(rice.price + 1000));
+  await submit(K2.page, "Save item (sent for approval)");
+  st = await state();
+  ok("an edit is also only a request", st.menu_items.find((i) => i.id === rice.id).price === rice.price && st.menu_change_requests.some((q) => q.target_id === rice.id && q.status === "pending"));
+
+  // bartender: only drinks
+  await B2.page.goto(`${BASE}/staff/menu`);
+  ok("bartender sees drinks only", await B2.page.locator("[data-category=\"Beers\"]").count() === 1 && await B2.page.locator("[data-category=\"Mains\"]").count() === 0);
+  ok("bartender cannot see the kitchen's requests", !(await B2.page.content()).includes("Nsima and Beans"));
+
+  // manager: sees both, approves one, rejects the other
+  await M2.page.goto(`${BASE}/staff/menu`);
+  ok("manager sees the waiting changes", await visible(M2.page, "Waiting for your approval (2)"));
+  ok("manager gets a notification", (await state()).notifications.some((n) => n.kind === "menu_change_pending" && n.target_role === "manager"));
+  ok("manager sees old and new price", await visible(M2.page, "Price"));
+  await M2.page.locator("[data-change=\"Nsima and Beans\"]").getByRole("button", { name: "Approve and save" }).click();
+  await sleep(1500);
+  st = await state();
+  ok("approval saves the item to the menu", st.menu_items.some((i) => i.name === "Nsima and Beans" && i.price === 6500));
+  ok("the cook is told it was approved", st.notifications.some((n) => n.kind === "menu_change_decided" && n.payload.approved === true && n.payload.title.includes("Nsima and Beans")));
+  await M2.page.goto(`${BASE}/staff/menu`);
+  const rej = M2.page.locator(`[data-change="${rice.name}"]`);
+  await rej.getByLabel("Reason for rejecting").fill("Price stays for now");
+  await rej.getByRole("button", { name: "Reject", exact: true }).click();
+  await sleep(1500);
+  st = await state();
+  ok("rejection changes nothing and keeps the reason", st.menu_items.find((i) => i.id === rice.id).price === rice.price && st.menu_change_requests.some((q) => q.target_id === rice.id && q.status === "rejected" && q.decision_note === "Price stays for now"));
+  ok("the manager has no direct edit forms", await M2.page.getByText("Add a menu item", { exact: true }).count() === 0);
+
+  // the cook sees the outcome and can withdraw nothing else; then a withdrawal
+  await K2.page.goto(`${BASE}/staff/menu`);
+  await K2.page.getByText(/^Recent decisions/).click();
+  ok("the cook sees who decided and why", await visible(K2.page, "Price stays for now"));
+  await K2.page.getByText("Suggest a menu item", { exact: true }).click();
+  const kf2 = formWith(K2.page, "Add item (sent for approval)");
+  await kf2.getByLabel("Item name").fill("Withdraw Me");
+  await kf2.getByLabel("Category").selectOption({ label: "Mains" });
+  await kf2.getByLabel(/^Price/).fill("100");
+  await submit(K2.page, "Add item (sent for approval)");
+  await K2.page.goto(`${BASE}/staff/menu`);
+  await K2.page.locator("[data-change=\"Withdraw Me\"]").getByRole("button", { name: "Withdraw" }).click();
+  await sleep(1200);
+  ok("withdrawn suggestions are closed", (await state()).menu_change_requests.some((q) => q.payload.name === "Withdraw Me" && q.status === "withdrawn"));
+
+  // supervisor: edits directly, no approval step
+  await S2.page.goto(`${BASE}/staff/menu`);
+  ok("supervisor has direct edit forms and no approval note", await S2.page.getByText("Add a menu item", { exact: true }).count() === 1 && await S2.page.locator("[data-suggest-note]").count() === 0);
+  await S2.page.getByText("Add a menu item", { exact: true }).click();
+  const sf = formWith(S2.page, "Add item");
+  await sf.getByLabel("Item name").fill("Supervisor Special");
+  await sf.getByLabel("Category").selectOption({ label: "Mains" });
+  await sf.getByLabel(/^Price/).fill("7000");
+  await submit(S2.page, "Add item");
+  ok("a supervisor's edit is saved at once", (await state()).menu_items.some((i) => i.name === "Supervisor Special" && i.price === 7000));
+
+  // who may open the page, and the old admin URL
+  const W3 = await newCtx("10.70.0.25"); await staffSignIn(W3.page, "waiter@cafe92.test", "Waiter-Pass-2026");
+  await W3.page.goto(`${BASE}/staff/menu`);
+  ok("a waiter cannot open the menu page", await visible(W3.page, "You can’t open this page"));
+  await K2.page.goto(`${BASE}/staff/admin/menu`);
+  ok("kitchen cannot open the administration menu page", await visible(K2.page, "You can’t open this page"));
+
+  // photos: kitchen and bartender may upload for menu items; waiters may not
+  const png = await sharp({ create: { width: 50, height: 50, channels: 3, background: "#fff" } }).png().toBuffer();
+  const post = (ctx, kind) => ctx.request.post(`${BASE}/staff/upload`, { headers: { origin: BASE }, maxRedirects: 0, multipart: { kind, file: { name: "a.png", mimeType: "image/png", buffer: png } } });
+  ok("kitchen can upload a menu photo", (await post(K2.page.context(), "menu")).status() === 200);
+  ok("bartender can upload a menu photo", (await post(B2.page.context(), "menu")).status() === 200);
+  ok("kitchen cannot upload a homepage banner", (await post(K2.page.context(), "banner")).status() === 403);
+  ok("a waiter still cannot upload", (await post(W3.page.context(), "menu")).status() === 403);
+  await fetch(`${MOCK}/__seed/clear-notifications?kind=menu_change`, { method: "POST" });   // keep later notification tests independent of this step
+  for (const c of [K2, B2, S2, M2, W3]) await c.ctx.close();
 });
 
 await step("homepage: cards link to real pages; hero keeps the focal point", async () => {
