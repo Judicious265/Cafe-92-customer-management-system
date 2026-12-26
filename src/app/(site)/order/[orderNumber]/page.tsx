@@ -1,3 +1,4 @@
+import { SOURCE_LABEL, type LocationSource } from "@/lib/orders/location";
 import { Suspense } from "react";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -56,6 +57,13 @@ async function OrderContent({ params }: { params: Promise<{ orderNumber: string 
     if (emp) rider = emp;
     deliveredAt = (a as { delivered_at: string | null } | null)?.delivered_at ?? null;
   }
+  // The customer's own confirmed pin (the database only returns it for the customer's own order).
+  type Pin = { latitude: number | null; longitude: number | null; source: LocationSource; confirmed: boolean };
+  let pin = null as Pin | null;
+  if (o.type === "delivery") {
+    const { data: l } = await createAdminClient().rpc("customer_order_location", { p_customer: me.id, p_order: o.id });
+    pin = (l as Pin | null) ?? null;
+  }
   const canRate = ["served", "delivered", "completed"].includes(o.status);
   const { data: fbRow } = canRate ? await createAdminClient().from("customer_feedback").select("rating").eq("order_id", o.id).maybeSingle() : { data: null };
   const existingFeedback = fbRow as { rating: number } | null;
@@ -98,6 +106,11 @@ async function OrderContent({ params }: { params: Promise<{ orderNumber: string 
         {o.type === "delivery" ? (
           <>
             <p className="mt-2 text-sm text-muted-foreground">{o.delivery_zones?.name}: {o.delivery_address}</p>
+            {pin?.confirmed && (
+              <p className="text-sm text-muted-foreground" data-your-pin>
+                {pin.latitude !== null && pin.longitude !== null ? `Delivery pin confirmed (${SOURCE_LABEL[pin.source]}): ${pin.latitude.toFixed(5)}, ${pin.longitude.toFixed(5)}` : "Delivery by written directions."}
+              </p>
+            )}
             {DELIVERY_TEXT[o.status] && <p className="mt-2 font-medium" data-delivery-progress>{DELIVERY_TEXT[o.status]}</p>}
             {rider && o.status !== "cancelled" && (
               <p className="mt-1 text-sm" data-rider>

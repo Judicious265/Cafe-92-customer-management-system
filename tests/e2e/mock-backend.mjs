@@ -247,7 +247,7 @@ const server = http.createServer(async (req, res) => {
       if (!u || !["supervisor", "manager"].includes(u.role)) return fail("C92: You cannot open the delivery board.");
       const orders = T.orders.filter((o) => o.type === "delivery" && ["pending", "received", "confirmed", "preparing", "ready", "out_for_delivery"].includes(o.status)).map((o) => {
         const a = lastA(o.id); const z = T.delivery_zones_public.find((x) => x.id === o.delivery_zone_id);
-        return { id: o.id, order_number: o.order_number, status: o.status, created_at: o.created_at, zone: z?.name ?? null, address: o.delivery_address, landmark: null, instructions: null,
+        return { id: o.id, order_number: o.order_number, status: o.status, created_at: o.created_at, zone: z?.name ?? null, address: o.delivery_address, landmark: null, instructions: null, location: o.location ?? null,
           phone: o.delivery_phone, customer: o.customer_nickname, total: o.total, payment_method: o.payment_method ?? "cash", payment_status: o.payment_status ?? "pending",
           item_count: o.order_items.reduce((n, i) => n + i.quantity, 0),
           assignment: a ? { id: a.id, status: a.status, rider_id: a.rider_id, rider_name: emp(a.rider_id).full_name, rider_phone: emp(a.rider_id).phone, note: a.note ?? null, assigned_at: a.assigned_at, picked_up_at: a.picked_up_at ?? null } : null };
@@ -278,7 +278,7 @@ const server = http.createServer(async (req, res) => {
         const o = T.orders.find((x) => x.id === a.order_id); const z = T.delivery_zones_public.find((x) => x.id === o.delivery_zone_id);
         return { assignment_id: a.id, assignment_status: a.status, assigned_at: a.assigned_at, accepted_at: a.accepted_at ?? null, picked_up_at: a.picked_up_at, delivered_at: a.delivered_at,
           order_id: o.id, order_number: o.order_number, order_status: o.status, customer: o.customer_nickname, phone: o.delivery_phone, zone: z?.name ?? null,
-          address: o.delivery_address, landmark: null, instructions: null, total: o.total, payment_method: o.payment_method ?? "cash", payment_status: o.payment_status ?? "pending",
+          address: o.delivery_address, landmark: null, instructions: null, location: a.status === "delivered" ? null : (o.location ?? null), total: o.total, payment_method: o.payment_method ?? "cash", payment_status: o.payment_status ?? "pending",
           items: o.order_items.map((i) => ({ name: i.item_name, quantity: i.quantity })) };
       });
       return json(res, 200, out);
@@ -610,6 +610,10 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, e.hits <= p_limit);
   }
 
+  if (path === "/rest/v1/rpc/customer_order_location") {
+    const a = JSON.parse(bodyText || "{}"); const o = T.orders.find((x) => x.id === a.p_order && x.customer_id === a.p_customer);
+    return json(res, 200, o?.location ?? null);
+  }
   if (path === "/rest/v1/rpc/place_order") {
     const { p } = JSON.parse(bodyText);
     const fail = (m) => json(res, 400, { code: "P0001", message: m });
@@ -648,9 +652,20 @@ const server = http.createServer(async (req, res) => {
       if (!sess) { sess = { id: id(), table_id: t.id, opened_at: new Date().toISOString(), closed_at: null }; T.table_sessions.push(sess); }
       table_session_id = sess.id;
     }
-    const order = { id: id(), order_number: `C92-20261203-${String(++orderSeq).padStart(4, "0")}`, idempotency_key: p.idempotency_key,
+    let location = null, address = p.delivery_address ?? null;
+    if (p.type === "delivery" && p.location) {
+      const l = p.location;
+      if (!l.confirmed) return fail("C92: Please confirm your delivery location.");
+      if (l.source !== "written") {
+        if (!(l.latitude >= -14.25 && l.latitude <= -13.75 && l.longitude >= 33.6 && l.longitude <= 34.0)) return fail("C92: That location is outside our Lilongwe delivery area. Please move the pin, or call us.");
+        if (!address) address = l.resolved_address ?? "Pinned location (see map)";
+      }
+      location = { latitude: l.latitude ?? null, longitude: l.longitude ?? null, source: l.source, confirmed: true, area: l.area ?? null, resolved_address: l.resolved_address ?? null,
+        google_maps_url: l.google_maps_url ?? null, accuracy_m: l.accuracy_m ?? null, updated_at: new Date().toISOString() };
+    }
+    const order = { id: id(), location, order_number: `C92-20261203-${String(++orderSeq).padStart(4, "0")}`, idempotency_key: p.idempotency_key,
       customer_id: customer.id, type: p.type, status: "pending", subtotal, delivery_fee: fee, total: subtotal + fee,
-      payment_method: p.payment_method, payment_status: "pending", delivery_address: p.delivery_address ?? null,
+      payment_method: p.payment_method, payment_status: "pending", delivery_address: address,
       delivery_phone: p.delivery_phone ?? null, special_instructions: p.special_instructions, age_confirmed: alcohol && p.age_confirmed,
       table_id, table_session_id, delivery_zone_id, assigned_waiter_id: null, customer_nickname: customer.nickname, order_items, created_at: new Date().toISOString() };
     T.orders.push(order);

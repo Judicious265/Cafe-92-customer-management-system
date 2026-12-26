@@ -1527,5 +1527,85 @@ await test("kitchen's editor data holds only its own station and never a cost pr
   for (const uid of [kit, bar, sup, mgr, w1]) await asStaff(uid, () => expectError(db.query(`select * from menu_change_requests`), /permission denied/, "direct read"));
   await asRole("anon", () => expectError(db.query(`select list_menu_changes()`), /permission denied/, "anon"));
 });
+
+// ---- Phase 18: delivery locations ----------------------------------------------------------------------------
+console.log("Phase 18: delivery location sharing");
+const loc = (over = {}) => ({ source: "gps", confirmed: true, latitude: -13.9626, longitude: 33.7741, area: "Area 47", resolved_address: "Area 47, Lilongwe", accuracy_m: 14, ...over });
+const withLoc = (l, over = {}) => base({ items: [{ menu_item_id: rice.id, quantity: 1 }], location: l, ...over });
+const locRow = async (id) => (await db.query(`select * from order_delivery_locations where order_id = $1`, [id])).rows[0];
+
+await test("a GPS location is stored with the order; coordinates are rounded and the link is kept only if https", async () => {
+  const o = await place(withLoc(loc({ latitude: -13.96261234567, google_maps_url: "http://insecure.example/x" })));
+  const r = await locRow(o.order_id);
+  assert(Number(r.latitude) === -13.962612 && Number(r.longitude) === 33.7741 && r.source === "gps" && r.location_confirmed === true && r.area === "Area 47" && r.accuracy_m === 14, JSON.stringify(r));
+  assert(r.google_maps_url === null, "insecure link kept");
+  const l = await place(withLoc(loc({ source: "link", google_maps_url: "https://www.google.com/maps?q=-13.96,33.77" })));
+  assert((await locRow(l.order_id)).google_maps_url === "https://www.google.com/maps?q=-13.96,33.77", "link not kept");
+});
+await test("a map pin without a written address is accepted; the address is filled in from the pin", async () => {
+  const o = await place(withLoc(loc({ source: "pin" }), { delivery_address: undefined }));
+  const a = (await db.query(`select delivery_address from orders where id = $1`, [o.order_id])).rows[0].delivery_address;
+  assert(a === "Area 47, Lilongwe", "address: " + a);
+});
+await test("the written-directions fallback has no coordinates but still counts as confirmed", async () => {
+  const o = await place(withLoc({ source: "written", confirmed: true, area: "Area 3" }));
+  const r = await locRow(o.order_id); assert(r.latitude === null && r.longitude === null && r.source === "written" && r.location_confirmed, JSON.stringify(r));
+  await expectError(place(withLoc({ source: "written", confirmed: true }, { delivery_address: undefined })), /delivery address/, "written without address");
+});
+await test("bad locations are rejected: unconfirmed, nonsense, outside Malawi, outside Lilongwe, unknown source", async () => {
+  await expectError(place(withLoc(loc({ confirmed: false }))), /confirm your delivery location/, "unconfirmed");
+  await expectError(place(withLoc(loc({ source: "teleport" }))), /confirm your delivery location/, "source");
+  await expectError(place(withLoc(loc({ latitude: "abc" }))), /not valid/, "text");
+  await expectError(place(withLoc(loc({ latitude: 95 }))), /not valid/, "range");
+  await expectError(place(withLoc(loc({ latitude: null, longitude: null }))), /not valid/, "missing coords");
+  await expectError(place(withLoc(loc({ latitude: 51.5, longitude: -0.12 }))), /outside Malawi/, "London");
+  await expectError(place(withLoc(loc({ latitude: -15.78, longitude: 35.0 }))), /outside our Lilongwe/, "Blantyre");
+  await expectError(place(withLoc(loc({ area: "x".repeat(101) }))), /too long/, "long area");
+});
+await test("orders without a location still work (older clients and existing orders) and replays do not duplicate", async () => {
+  const o = await place(base({ items: [{ menu_item_id: rice.id, quantity: 1 }] }));
+  assert((await locRow(o.order_id)) === undefined, "row without location");
+  const k = `p18-replay-${Date.now()}-abcdef`;
+  const a = await place(withLoc(loc(), { idempotency_key: k })), b = await place(withLoc(loc({ latitude: -13.9 }), { idempotency_key: k }));
+  assert(b.replayed === true && a.order_id === b.order_id, "not replayed");
+  assert((await db.query(`select count(*)::int c from order_delivery_locations where order_id = $1`, [a.order_id])).rows[0].c === 1, "duplicate rows");
+  assert(Number((await locRow(a.order_id)).latitude) === -13.9626, "replay overwrote the location");
+});
+await test("riders and supervisors see the location; the rider only for their own job, and not after delivery", async () => {
+  const o = await place(withLoc(loc()));
+  await asStaff(sup, async () => { await adv(o.order_id, "received"); await adv(o.order_id, "confirmed"); });
+  await asStaff(kit, () => setSt(o.order_id, "kitchen", "ready"));
+  let a; await asStaff(sup, async () => { a = await assign(o.order_id, r1); });
+  const row = (await board()).orders.find((x) => x.id === o.order_id);
+  assert(row.location && Number(row.location.latitude) === -13.9626 && row.location.source === "gps" && row.location.confirmed === true, "supervisor board: " + JSON.stringify(row.location));
+  const j1 = (await jobs(r1)).find((x) => x.order_id === o.order_id);
+  assert(j1 && Number(j1.location.longitude) === 33.7741 && j1.location.area === "Area 47", "rider job: " + JSON.stringify(j1));
+  assert(!(await jobs(r2)).some((x) => x.order_id === o.order_id), "another rider sees the job");
+  await asStaff(r1, async () => { await ride(a, "accept"); await ride(a, "picked_up"); await ride(a, "delivered"); });
+  const done = (await jobs(r1)).find((x) => x.order_id === o.order_id);
+  assert(done && done.location === null, "coordinates still shown after delivery");
+});
+await test("no other role can read locations; the table is closed to the API", async () => {
+  const o = await place(withLoc(loc()));
+  for (const [who, uid] of [["kitchen", kit], ["waiter", w1], ["finance", fo], ["manager", mgr], ["supervisor", sup], ["rider", r1], ["admin", adminUser]])
+    await asStaff(uid, () => expectError(db.query(`select * from order_delivery_locations`), /permission denied/, who + " read"));
+  await asRole("anon", () => expectError(db.query(`select * from order_delivery_locations`), /permission denied/, "anon read"));
+  await asStaff(r1, () => expectError(db.query(`select customer_order_location($1, $2)`, [buyer.id, o.order_id]), /permission denied/, "rider calling the customer function"));
+  const mine = (await db.query(`select customer_order_location($1,$2) l`, [buyer.id, o.order_id])).rows[0].l;
+  assert(mine && Number(mine.latitude) === -13.9626, "customer cannot see own location");
+  const theirs = (await db.query(`select customer_order_location($1,$2) l`, [other.id, o.order_id])).rows[0].l;
+  assert(theirs === null, "another customer saw the location");
+});
+await test("coordinates are erased after the retention period, written directions stay", async () => {
+  const o = await place(withLoc(loc({ google_maps_url: "https://www.google.com/maps?q=-13.96,33.77", source: "link" })));
+  await db.query(`update order_delivery_locations set location_updated_at = now() - interval '31 days' where order_id = $1`, [o.order_id]);
+  await asStaff(sup, async () => { await db.query(`select my_notifications(5)`); });
+  const r = await locRow(o.order_id);
+  assert(r.latitude === null && r.longitude === null && r.google_maps_url === null && r.resolved_address === null && r.purged_at, "not purged: " + JSON.stringify(r));
+  const addr = (await db.query(`select delivery_address from orders where id = $1`, [o.order_id])).rows[0].delivery_address;
+  assert(addr, "written address lost");
+  const fresh = await place(withLoc(loc()));
+  assert((await locRow(fresh.order_id)).latitude !== null, "a recent location was purged");
+});
 console.log(`\n${passes} passed, ${failures} failed`);
 process.exit(failures ? 1 : 0);

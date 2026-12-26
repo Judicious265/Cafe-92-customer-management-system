@@ -116,3 +116,16 @@ Run `supabase/migrations/017_menu_change_approval.sql` after 016.
 
 Kitchen and bartender are given `menu.propose` rather than `menu.manage` on purpose: `menu.manage` lets a signed-in account write to the menu tables directly through the API, which would skip the approval step.
 Approvers get a bell notification for each new suggestion; the person who suggested it is told the outcome. Menu photos can be uploaded by admin, supervisor, kitchen and bartender; homepage banners stay admin-only.
+
+## Migration 018: delivery location sharing
+
+Run `supabase/migrations/018_delivery_locations.sql` in the Supabase SQL editor **after 017** (order: 016, 017, 018). It is safe to run before or after the new site deploys.
+
+- Customers choose a delivery location at checkout: current GPS location, a pin on the map, a pasted Google Maps link, or written directions only. They must confirm it before ordering.
+- Coordinates live in a separate, locked table (`order_delivery_locations`). Only the assigned rider, supervisors and managers can see them, through the existing delivery board and rider functions. Riders lose sight of the pin once the order is delivered.
+- Coordinates, map links and resolved addresses are erased 30 days after the order (runs automatically with the late-order check).
+- Older orders keep working and show "Incomplete delivery location".
+- Map: Leaflet with OpenStreetMap tiles, no key needed. OSM's tile policy suits small volumes; if traffic grows, set `NEXT_PUBLIC_MAP_TILE_URL` to a paid tile provider.
+- Street-name lookup (Nominatim) and short `maps.app.goo.gl` link resolution are best effort. If they fail, the pin still works.
+- Browser GPS only works over HTTPS (Vercel provides this). The site's Permissions-Policy now allows geolocation for its own pages (`geolocation=(self)`).
+- Test on a real phone: tap "Use my current location", place an order, then open it as the rider and tap NAVIGATE TO CUSTOMER.

@@ -8,6 +8,7 @@ const form = (over: Record<string, string> = {}) => {
   const base: Record<string, string> = {
     idempotencyKey: "abcdefgh-1234", type: "delivery", paymentMethod: "cash", zoneId: U2,
     address: "Area 47, Sector 3", phone: "0991 234 567",
+    locConfirmed: "1", locSource: "gps", locLat: "-13.9626", locLng: "33.7741",
     cart: JSON.stringify([{ itemId: U1, quantity: 2, optionIds: [U2], notes: " no salt " }]),
     ...over,
   };
@@ -46,6 +47,19 @@ test("delivery needs zone, address and a Malawi mobile number", () => {
   const r = parseCheckout(form({ zoneId: "", address: "x", phone: "12345" }));
   assert.ok(!r.ok);
   if (!r.ok) assert.deepEqual(Object.keys(r.fieldErrors).sort(), ["address", "phone", "zoneId"]);
+});
+
+test("delivery always needs a confirmed location: a pin, or written directions as the fallback", () => {
+  const none = parseCheckout(form({ locConfirmed: "", locSource: "", locLat: "", locLng: "" }));
+  assert.ok(!none.ok && none.fieldErrors.location);
+  const pinOnly = parseCheckout(form({ address: "" }));
+  assert.ok(pinOnly.ok && pinOnly.data.location?.latitude === -13.9626 && pinOnly.data.delivery_address === "");
+  const fallback = parseCheckout(form({ locSource: "written", locLat: "", locLng: "" }));
+  assert.ok(fallback.ok && fallback.data.location?.latitude === null);
+  const fallbackNoText = parseCheckout(form({ locSource: "written", locLat: "", locLng: "", address: "" }));
+  assert.ok(!fallbackNoText.ok && fallbackNoText.fieldErrors.location && fallbackNoText.fieldErrors.address);
+  const far = parseCheckout(form({ locLat: "-15.78", locLng: "35.0" }));
+  assert.ok(!far.ok && /outside our Lilongwe/.test(far.fieldErrors.location));
 });
 
 test("dine-in needs a table token and ignores delivery fields", () => {

@@ -3,7 +3,9 @@ import { connection } from "next/server";
 import { AutoRefresh } from "@/components/common/auto-refresh";
 import { AccessDenied } from "@/components/staff/access-denied";
 import { AssignRider, DeliveryOrderSteps, type RiderChoice } from "@/components/staff/delivery-actions";
+import { DeliveryPin } from "@/components/location/delivery-pin";
 import { StatusBadge, type OrderStatus } from "@/components/ui/status-badge";
+import type { DeliveryLocation } from "@/lib/orders/location";
 import { DELIVERY_ADMIN_ROLES, checkStaff } from "@/lib/staff/session";
 import { createClient } from "@/lib/supabase/server";
 import { formatMWK } from "@/lib/utils";
@@ -13,7 +15,7 @@ export const metadata: Metadata = { title: "Deliveries" };
 type Assignment = { id: string; status: string; rider_id: string; rider_name: string; rider_phone: string | null; note: string | null; picked_up_at: string | null };
 type Row = {
   id: string; order_number: string; status: OrderStatus; created_at: string; zone: string | null; address: string; landmark: string | null;
-  instructions: string | null; phone: string; customer: string; total: number; payment_method: string; payment_status: string; item_count: number;
+  instructions: string | null; location: DeliveryLocation | null; phone: string; customer: string; total: number; payment_method: string; payment_status: string; item_count: number;
   assignment: Assignment | null;
 };
 type Board = { orders: Row[]; riders: (RiderChoice & { phone: string | null })[]; delivered: { id: string; order_number: string; rider_name: string | null; delivered_at: string | null }[] };
@@ -78,6 +80,7 @@ export default async function DeliveryPage() {
                       <p className="mt-2 text-sm"><strong>{o.zone}</strong>: {o.address}{o.landmark ? ` (near ${o.landmark})` : ""}</p>
                       <p className="text-sm">{o.customer} · <a className="underline" href={`tel:${o.phone}`}>{o.phone}</a></p>
                       {o.instructions && <p className="text-sm italic">“{o.instructions}”</p>}
+                      <DeliveryPin location={o.location} area={o.zone} orderNumber={o.order_number} />
                       {o.assignment && (
                         <p className="mt-2 rounded bg-muted px-2 py-1 text-sm" data-assignment={o.assignment.status}>
                           Rider: <strong>{o.assignment.rider_name}</strong> ({ASSIGNMENT_TEXT[o.assignment.status] ?? o.assignment.status})

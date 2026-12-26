@@ -37,6 +37,12 @@ const submit = async (page, name) => {
   await done;
   await sleep(300);
 };
+const confirmWritten = async (page, text) => {
+  await page.locator("[data-use-written]").click();
+  await page.getByLabel("House or building, area and landmark (required)").fill(text);
+  await page.locator("[data-confirm-location]").click();
+  await page.locator("[data-location-confirmed]").waitFor({ timeout: 5000 });
+};
 const formWith = (page, button) => page.locator("form", { has: page.getByRole("button", { name: button, exact: true }) });
 const visible = (page, text, t = 6000) => page.getByText(text).first().waitFor({ timeout: t }).then(() => true, () => false);
 
@@ -422,13 +428,42 @@ await step("checkout requires an account; the cart is kept through sign-up", asy
   ok("phone is prefilled from the account", (await O.page.getByLabel("Phone number for the rider").inputValue()).includes("999777111"));
 });
 
+await step("delivery location choices: denied GPS, bad link, good link, map pin", async () => {
+  const pg = O.page;
+  await pg.locator("[data-use-gps]").click();
+  await pg.locator("[data-location-msg=error]").waitFor({ timeout: 8000 });
+  ok("denied GPS explains itself and offers manual options", await pg.locator("[data-select-on-map]").isVisible() && await pg.locator("[data-use-written]").isVisible());
+  await pg.getByLabel("Or paste a Google Maps location link").fill("https://evil.example.com/maps?q=-13.97,33.78");
+  await pg.locator("[data-find-link]").click();
+  await pg.locator("[data-location-msg=error]").waitFor({ timeout: 8000 });
+  ok("a non-Google link is rejected", (await pg.locator("[data-delivery-map]").count()) === 0 || !(await pg.locator("[data-coords]").count()));
+  await pg.getByLabel("Or paste a Google Maps location link").fill("https://www.google.com/maps?q=-13.970000,33.780000");
+  await pg.locator("[data-find-link]").click();
+  await pg.locator("[data-coords]").waitFor({ timeout: 8000 });
+  ok("a pasted Google link puts the pin at its coordinates", (await pg.locator("[data-coords]").innerText()).includes("-13.970000, 33.780000"));
+  await pg.locator("[data-delivery-map]").first().click({ position: { x: 60, y: 60 } });
+  await sleep(500);
+  const moved = await pg.locator("[data-coords]").innerText();
+  ok("tapping the map moves the pin", !moved.includes("-13.970000, 33.780000"), moved);
+  ok("confirm is available once a pin is inside Lilongwe", await pg.locator("[data-confirm-location]").isEnabled());
+  await pg.goto(`${BASE}/checkout`);
+});
+
 await step("delivery validation, then a successful order", async () => {
   await submit(O.page, "Place order");
   ok("missing delivery details are explained", await visible(O.page, "Choose your delivery area") && await visible(O.page, "so the rider can find you"));
   ok("typed values are kept after an error", (await O.page.getByLabel("Phone number for the rider").inputValue()).includes("999777111"));
   await O.page.getByLabel("Delivery area (Lilongwe)").selectOption({ label: "Area 47 · delivery MWK 2,000" });
   ok("delivery fee shown in the summary", await visible(O.page, money(16600)));
-  await O.page.getByLabel("Street, area or building").fill("Area 47 Sector 3, house 12");
+  await O.ctx.grantPermissions(["geolocation"], { origin: BASE });
+  await O.ctx.setGeolocation({ latitude: -13.9626, longitude: 33.7741, accuracy: 20 });
+  await O.page.locator("[data-use-gps]").click();
+  await O.page.locator("[data-coords]").waitFor({ timeout: 10000 });
+  ok("GPS fills the pin", (await O.page.locator("[data-coords]").innerText()).includes("-13.962600, 33.774100"));
+  await O.page.getByLabel("House or building name or number").fill("Area 47 Sector 3, house 12");
+  await O.page.getByLabel("Nearby landmark (optional)").fill("Near the filling station");
+  await O.page.locator("[data-confirm-location]").click();
+  await O.page.locator("[data-location-confirmed]").waitFor({ timeout: 5000 });
   await O.page.getByLabel("Airtel Money").check();
   await submit(O.page, "Place order");
   await O.page.waitForURL(/\/order\/C92-/, { timeout: 10000 }).catch(() => {});
@@ -437,7 +472,9 @@ await step("delivery validation, then a successful order", async () => {
   ok("confirmation shows items and total", await visible(O.page, "Thank you!") && await visible(O.page, "1 × Plain Chips") && await visible(O.page, money(16600)));
   ok("electronic payment is not shown as paid", await visible(O.page, "not yet paid"));
   ok("cart was cleared", (await cartRaw(O.page)) === null);
+  ok("your pin is shown on the confirmation page", await O.page.locator("[data-your-pin]").waitFor({ timeout: 5000 }).then(() => true, () => false));
   const o = (await state()).orders.find((x) => x.order_number === firstOrderNumber);
+  ok("the confirmed GPS location was stored", o?.location?.source === "gps" && o.location.confirmed === true && Math.abs(o.location.latitude + 13.9626) < 1e-6);
   ok("server stored server-side prices and the customer from the session", o && o.total === 16600 && o.payment_method === "airtel_money" && o.status === "pending" && o.customer_id === (await state()).customers.find((c) => c.nickname === "Orderer1").id);
 });
 
@@ -451,7 +488,7 @@ await step("alcohol needs age confirmation; a retry never duplicates the order",
   await O.page.getByRole("button", { name: "Add Carlsberg to cart" }).click();
   await O.page.goto(`${BASE}/checkout`);
   await O.page.getByLabel("Delivery area (Lilongwe)").selectOption({ index: 1 });
-  await O.page.getByLabel("Street, area or building").fill("Area 47 Sector 3, house 12");
+  await confirmWritten(O.page, "Area 47 Sector 3, house 12");
   ok("age box and notice are shown", await visible(O.page, "I confirm that I am 18 years or older."));
   const before = (await state()).orders.length;
   await submit(O.page, "Place order");
@@ -469,7 +506,7 @@ await step("dine-in via a table QR link", async () => {
   await O.page.goto(`${BASE}/menu`);
   await O.page.getByRole("button", { name: "Add Plain Chips to cart" }).click();
   await O.page.goto(`${BASE}/checkout?table=tabletoken7`);
-  ok("shows the table and no delivery form", await visible(O.page, "T7") && (await O.page.getByLabel("Street, area or building").count()) === 0);
+  ok("shows the table and no delivery form", await visible(O.page, "T7") && (await O.page.locator("[data-location-picker]").count()) === 0);
   await submit(O.page, "Place order");
   await O.page.waitForURL(/\/order\/C92-/, { timeout: 10000 }).catch(() => {});
   ok("dine-in order created for the table, no delivery fee", await visible(O.page, "Table T7"));
@@ -547,7 +584,7 @@ await step("scanning a table QR remembers the table and orders go to it", async 
   await q.page.goto(`${BASE}/menu`);
   await q.page.getByRole("button", { name: "Add Plain Chips to cart" }).click();
   await q.page.goto(`${BASE}/checkout`); // no ?table= in the address: the remembered table is used
-  ok("checkout is for the table, with no delivery form", await visible(q.page, "T7") && (await q.page.getByLabel("Street, area or building").count()) === 0);
+  ok("checkout is for the table, with no delivery form", await visible(q.page, "T7") && (await q.page.locator("[data-location-picker]").count()) === 0);
   await submit(q.page, "Place order");
   await q.page.waitForURL(/\/order\/C92-/, { timeout: 10000 }).catch(() => {});
   qrOrder = q.page.url().split("/").pop();
@@ -771,6 +808,7 @@ await step("supervisor accepts and confirms the delivery order, then assigns a r
   ok("new delivery order is under New orders", await inCol(SPV.page, /New orders/, firstOrderNumber));
   const text = await card(SPV.page, firstOrderNumber).innerText();
   ok("card shows the area, address and the customer's number", text.includes("Area 47") && text.includes("Sector 3") && /\+265/.test(text), text);
+  ok("supervisor sees the GPS badge, the exact coordinates and a navigation link", /confirmed gps|gps/i.test(text) && text.includes("-13.962600") && (await card(SPV.page, firstOrderNumber).locator("[data-navigate]").getAttribute("href")) === "https://www.google.com/maps/dir/?api=1&destination=-13.9626%2C33.7741", text);
   await act(SPV.page, firstOrderNumber, /Accept order/);
   await act(SPV.page, firstOrderNumber, /Confirm delivery order/);
   ok("confirmed order moves to Being prepared", await inCol(SPV.page, /Being prepared/, firstOrderNumber));
@@ -791,6 +829,7 @@ await step("the rider sees only their own job, with the contact details", async 
   await card(RID.page, firstOrderNumber).waitFor({ timeout: 10000 });
   const text = await card(RID.page, firstOrderNumber).innerText();
   ok("job shows the address and the customer's phone", text.includes("Sector 3") && /\+265/.test(text) && text.includes("1 × Plain Chips"), text);
+  ok("rider gets a NAVIGATE button straight to the exact pin", (await card(RID.page, firstOrderNumber).locator("[data-navigate]").getAttribute("href")) === "https://www.google.com/maps/dir/?api=1&destination=-13.9626%2C33.7741" && text.includes("-13.962600, 33.774100"), text);
   ok("rider is told finance confirms electronic payment", text.includes("confirmed by finance"));
   ok("new job is marked as needing acceptance", text.includes("New: please accept"));
   await RID.page.goto(`${BASE}/staff/delivery`);

@@ -2,6 +2,7 @@
 // The result is only a REQUEST: prices, availability and fees are decided by the database.
 import { MAX_LINES, MAX_NOTE, MAX_QTY } from "../cart/cart.ts";
 import { normalizeMalawiPhone } from "../auth/phone.ts";
+import { parseLocationFields } from "./location.ts";
 
 export const PAYMENT_METHODS = ["cash", "airtel_money", "tnm_mpamba", "bank_transfer"] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
@@ -29,6 +30,7 @@ export type CheckoutRequest = {
   delivery_landmark?: string | null;
   delivery_instructions?: string | null;
   delivery_phone?: string;
+  location?: { source: string; confirmed: true; latitude: number | null; longitude: number | null; area: string | null; resolved_address: string | null; google_maps_url: string | null; accuracy_m: number | null };
 };
 
 export type ParseResult =
@@ -88,9 +90,16 @@ export function parseCheckout(get: (key: string) => string): ParseResult {
     if (!UUID.test(zone)) fieldErrors.zoneId = "Choose your delivery area.";
     data.delivery_zone_id = zone;
     const address = text("address");
-    if (address.length < 5) fieldErrors.address = "Enter your street, area or building so the rider can find you.";
-    else if (address.length > 300) fieldErrors.address = "Keep the address under 300 characters.";
+    // A confirmed map pin is the main reference; written directions are then optional extra help.
+    const loc = parseLocationFields(get, address.length >= 5);
+    if (!loc.ok) fieldErrors.location = loc.error; else data.location = loc.location;
+    const hasPin = loc.ok && loc.location.latitude !== null;
+    if (address.length > 300) fieldErrors.address = "Keep this under 300 characters.";
+    else if (address && address.length < 5) fieldErrors.address = "Please add a little more detail, e.g. house number and area.";
+    else if (!address && !hasPin) fieldErrors.address = "Describe where to deliver (house, area and landmark) so the rider can find you.";
     data.delivery_address = address;
+    const area = text("area");
+    if (area.length > 100) fieldErrors.area = "Keep this under 100 characters.";
     const landmark = text("landmark");
     if (landmark.length > 200) fieldErrors.landmark = "Keep this under 200 characters.";
     data.delivery_landmark = landmark || null;

@@ -10,6 +10,7 @@ import { hasAlcohol, reconcile } from "@/lib/cart/cart";
 import { cartActions, useCart } from "@/lib/cart/store";
 import type { MenuItem } from "@/lib/data/types";
 import type { DeliveryZone } from "@/lib/data/orders";
+import { DeliveryLocationPicker } from "@/components/location/delivery-location-picker";
 import { placeOrderAction, type CheckoutState } from "@/lib/orders/actions";
 import { PAYMENT_LABELS, PAYMENT_METHODS, type PaymentMethod } from "@/lib/orders/checkout";
 import { cn, formatMWK } from "@/lib/utils";
@@ -43,9 +44,7 @@ export function CheckoutForm({ items, alcoholicCategoryIds, zones, defaultPhone,
   const handled = useRef(false);
 
   const [zoneId, setZoneId] = useState("");
-  const [address, setAddress] = useState("");
-  const [landmark, setLandmark] = useState("");
-  const [instructions, setInstructions] = useState("");
+  const [place, setPlace] = useState({ address: "", area: "", landmark: "", instructions: "" });
   const [phone, setPhone] = useState(defaultPhone);
   const [method, setMethod] = useState<PaymentMethod>("cash");
   const [special, setSpecial] = useState("");
@@ -117,10 +116,8 @@ export function CheckoutForm({ items, alcoholicCategoryIds, zones, defaultPhone,
                 {fe.zoneId && <p role="alert" className="text-sm text-danger">{fe.zoneId}</p>}
               </div>
             )}
-            <Input name="address" label="Street, area or building" value={address} onChange={(e) => setAddress(e.target.value)} error={fe.address} autoComplete="street-address" />
-            <Input name="landmark" label="Nearby landmark (optional)" value={landmark} onChange={(e) => setLandmark(e.target.value)} error={fe.landmark} />
+            <DeliveryLocationPicker values={place} onChange={setPlace} errors={fe} />
             <Input name="phone" label="Phone number for the rider" type="tel" inputMode="tel" autoComplete="tel" value={phone} onChange={(e) => setPhone(e.target.value)} error={fe.phone} />
-            <Input name="deliveryInstructions" label="Delivery instructions (optional)" value={instructions} onChange={(e) => setInstructions(e.target.value)} error={fe.deliveryInstructions} />
           </section>
         )}
 
